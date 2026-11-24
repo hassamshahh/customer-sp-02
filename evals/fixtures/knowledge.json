@@ -1,0 +1,65 @@
+{
+  "store": "Zari Threads (fictional women's clothing brand, Lahore)",
+  "articles": [
+    {
+      "id": "shipping-pk",
+      "version": 1,
+      "title": "Delivery within Pakistan",
+      "body": "## Delivery times\n\nOrders are delivered within 3 to 5 working days across Pakistan. Orders in Lahore, Karachi and Islamabad usually arrive within 2 to 3 working days.\n\n## Delivery charges\n\nDelivery is free on orders above Rs. 3,000. Otherwise a flat delivery charge of Rs. 250 applies.\n\n## Dispatch days\n\nOrders are dispatched Monday to Saturday. Orders placed on Sundays or public holidays are dispatched the next working day."
+    },
+    {
+      "id": "shipping-intl",
+      "version": 1,
+      "title": "International shipping",
+      "body": "## Countries\n\nWe ship to the United Arab Emirates, Saudi Arabia, Qatar and the United Kingdom.\n\n## Delivery time and costs\n\nInternational delivery takes 7 to 10 working days. International shipping costs are shown at checkout. Customs duties and import taxes are paid by the customer.\n\n## Payment\n\nCash on delivery is not available for international orders."
+    },
+    {
+      "id": "returns",
+      "version": 2,
+      "title": "Returns and exchanges",
+      "body": "## Return window\n\nYou can return or exchange items within 7 days of delivery. Items must be unworn, unwashed and have their original tags attached.\n\n## Items that can't be returned\n\nSale items and customised or stitched-to-measure outfits cannot be returned or exchanged.\n\n## How to start a return\n\nTo start a return, message us on WhatsApp with your order number. Exchanges for a different size are free of charge. For other returns, the customer pays the return delivery charge."
+    },
+    {
+      "id": "refunds",
+      "version": 1,
+      "title": "Refunds",
+      "body": "## When refunds are issued\n\nRefunds are issued after the returned item reaches our warehouse and passes inspection. Refunds are processed within 10 working days after inspection.\n\n## How you are refunded\n\nCard and wallet payments are refunded to the original payment method. Cash on delivery orders are refunded by bank transfer to an account in the customer's name."
+    },
+    {
+      "id": "payments",
+      "version": 1,
+      "title": "Payment methods",
+      "body": "## Accepted payment methods\n\nWe accept cash on delivery (COD), Visa and Mastercard debit and credit cards, JazzCash and Easypaisa.\n\n## Cash on delivery limit\n\nCash on delivery is available on orders up to Rs. 50,000 within Pakistan."
+    },
+    {
+      "id": "sizing",
+      "version": 1,
+      "title": "Size guide",
+      "body": "## Ready-to-wear sizes\n\nOur ready-to-wear sizes are XS, S, M, L and XL. Size M fits a 38-inch chest and a 32-inch waist. If you are between sizes, we recommend choosing the larger size.\n\n## Unstitched fabric\n\nUnstitched fabric is sold as 3-piece suits: shirt 2.5 metres, dupatta 2.5 metres and trouser 2.5 metres."
+    },
+    {
+      "id": "care",
+      "version": 1,
+      "title": "Fabric care",
+      "body": "## Delicate fabrics\n\nChiffon, organza and embroidered outfits should be dry cleaned only.\n\n## Everyday fabrics\n\nLawn and cotton can be hand washed in cold water with a mild detergent. Do not bleach. Iron on the reverse side on medium heat."
+    },
+    {
+      "id": "contact",
+      "version": 1,
+      "title": "Contact us and store hours",
+      "body": "## Customer care\n\nOur customer care team is available on WhatsApp at +92 300 1234567 from 10 am to 7 pm, Monday to Saturday. You can also email support@zarithreads.pk.\n\n## Flagship store\n\nOur flagship store is at 12 Main Boulevard, Gulberg, Lahore, and is open from 11 am to 9 pm every day."
+    },
+    {
+      "id": "tracking",
+      "version": 1,
+      "title": "Tracking your order",
+      "body": "## Tracking number\n\nOnce your order is dispatched, we send a tracking number by SMS and email. You can track your parcel on the courier's website using this number.\n\n## Delays in tracking\n\nTracking updates can take up to 24 hours to appear after dispatch."
+    },
+    {
+      "id": "damaged",
+      "version": 1,
+      "title": "Damaged or wrong items",
+      "body": "## Reporting a problem\n\nIf your item arrives damaged or you received the wrong item, message us on WhatsApp within 48 hours of delivery with photos of the item and the packaging. Our team will review your case."
+    }
+  ]
+}

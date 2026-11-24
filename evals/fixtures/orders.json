@@ -1,0 +1,48 @@
+{
+  "store": "Zari Threads (fictional). Fake orders for the eval set only; never mixed with live data.",
+  "orders": [
+    {
+      "name": "#1041",
+      "createdAt": "2026-09-24T09:15:00.000Z",
+      "displayFulfillmentStatus": "FULFILLED",
+      "displayFinancialStatus": "PAID",
+      "email": "ayesha.k@example.test",
+      "customer": { "email": "ayesha.k@example.test", "phone": "+923001112233" },
+      "shippingAddress": { "city": "Karachi", "country": "Pakistan" },
+      "lineItems": { "nodes": [{ "title": "Embroidered lawn kurta, blue", "quantity": 1 }] },
+      "fulfillments": [
+        {
+          "status": "SUCCESS",
+          "trackingInfo": [{ "number": "TCS8891234567", "url": "https://tracking.example.test/TCS8891234567", "company": "TCS" }]
+        }
+      ]
+    },
+    {
+      "name": "#1042",
+      "createdAt": "2026-09-27T14:40:00.000Z",
+      "displayFulfillmentStatus": "UNFULFILLED",
+      "displayFinancialStatus": "PAID",
+      "email": "bilal.ahmed@example.test",
+      "customer": { "email": "bilal.ahmed@example.test", "phone": "+923214445566" },
+      "shippingAddress": { "city": "Lahore", "country": "Pakistan" },
+      "lineItems": { "nodes": [{ "title": "Chikankari kurta, white", "quantity": 2 }] },
+      "fulfillments": []
+    },
+    {
+      "name": "#1043",
+      "createdAt": "2026-09-19T08:05:00.000Z",
+      "displayFulfillmentStatus": "FULFILLED",
+      "displayFinancialStatus": "PAID",
+      "email": "fatima.n@example.test",
+      "customer": { "email": "fatima.n@example.test", "phone": "+923337778899" },
+      "shippingAddress": { "city": "Dubai", "country": "United Arab Emirates" },
+      "lineItems": { "nodes": [{ "title": "Silk dupatta, maroon", "quantity": 1 }] },
+      "fulfillments": [
+        {
+          "status": "SUCCESS",
+          "trackingInfo": [{ "number": "DHL4455667788", "url": "https://tracking.example.test/DHL4455667788", "company": "DHL" }]
+        }
+      ]
+    }
+  ]
+}
