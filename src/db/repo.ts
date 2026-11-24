@@ -100,13 +100,30 @@ export async function getMessage(db: Queryable, id: string): Promise<MessageRow 
   return rows[0] ?? null;
 }
 
-// Transcript up to and including the given message, oldest first, capped.
-export async function transcript(db: Queryable, conversationId: string, upToCreatedAt: Date): Promise<TranscriptMessage[]> {
+// Transcript up to and including the given message, oldest first, capped. The upper bound is read
+// in SQL from the message's own row: a JS Date is only millisecond-precise, so passing it back as
+// the bound would drop the message itself when its stored timestamp has microseconds.
+export async function transcript(db: Queryable, conversationId: string, upToMessageId: string): Promise<TranscriptMessage[]> {
   const { rows } = await db.query<{ author: "customer" | "ai" | "human"; body: string }>(
-    "select author, body from messages where conversation_id = $1 and created_at <= $2 order by created_at desc limit $3",
-    [conversationId, upToCreatedAt, TRANSCRIPT_LIMIT],
+    "select author, body from messages where conversation_id = $1" +
+      " and created_at <= (select created_at from messages where id = $2)" +
+      " order by created_at desc limit $3",
+    [conversationId, upToMessageId, TRANSCRIPT_LIMIT],
   );
   return rows.reverse();
+}
+
+export async function getMenuShownAt(db: Queryable, conversationId: string): Promise<string | null> {
+  const { rows } = await db.query<{ menu_shown_at: Date | null }>(
+    "select menu_shown_at from conversations where id = $1",
+    [conversationId],
+  );
+  const v = rows[0]?.menu_shown_at ?? null;
+  return v ? new Date(v).toISOString() : null;
+}
+
+export async function setMenuShownAt(db: Queryable, conversationId: string, at: Date): Promise<void> {
+  await db.query("update conversations set menu_shown_at = $2 where id = $1", [conversationId, at]);
 }
 
 export async function decisionExists(db: Queryable, messageId: string): Promise<boolean> {

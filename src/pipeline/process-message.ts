@@ -6,17 +6,26 @@
 import type pg from "pg";
 import { afterHours } from "../core/business-hours.ts";
 import { decide, type Outcome, type PipelineDeps } from "../core/pipeline.ts";
+import { menuStep } from "../core/menu.ts";
+import { menuOutcome } from "../core/menu-outcome.ts";
 import { AnthropicAnswerer, AnthropicClassifier } from "../integrations/anthropic/support-models.ts";
 import {
   approvedArticles,
   decisionExists,
   getConversation,
+  getMenuShownAt,
   getMessage,
   recordOutcome,
+  setMenuShownAt,
   transcript,
   type RecordResult,
 } from "../db/repo.ts";
-import { getBusinessHours, getMode } from "../db/settings.ts";
+import { getBusinessHours, getEnabledModules, getMenuSettings, getMode } from "../db/settings.ts";
+import type { TranscriptMessage } from "../core/types.ts";
+
+function lastCustomerText(history: TranscriptMessage[]): string {
+  return [...history].reverse().find((m) => m.author === "customer")?.body ?? "";
+}
 
 export function defaultDeps(): PipelineDeps {
   // orders is wired in by the orders module (phase 6); null here means every order-specific
@@ -42,12 +51,32 @@ export async function processInboundMessage(
   // A human has taken over this conversation (manual handoff or a coexistence echo): stay quiet.
   if (conversation?.paused_until && conversation.paused_until > now) return { status: "skipped", reason: "paused" };
 
-  const [mode, hours, articles, history] = await Promise.all([
+  const [mode, hours, articles, history, modules] = await Promise.all([
     getMode(db),
     getBusinessHours(db),
     approvedArticles(db),
-    transcript(db, message.conversation_id, message.created_at),
+    transcript(db, message.conversation_id, message.id),
+    getEnabledModules(db),
   ]);
+  const opening = afterHours(hours, now);
+
+  // The welcome menu answers before the AI, in both modes, and is not an AI reply: every word is
+  // the business's own or an approved article. Only when the module is switched on.
+  if (modules.includes("welcome_menu")) {
+    const settings = await getMenuSettings(db);
+    const step = menuStep({
+      settings,
+      message: lastCustomerText(history),
+      menuShownAt: await getMenuShownAt(db, message.conversation_id),
+      now,
+    });
+    const menuDecision = step ? menuOutcome(step, { mode, articles, transcript: history, afterHours: opening }) : null;
+    if (step && menuDecision) {
+      if (step.kind === "show") await setMenuShownAt(db, message.conversation_id, now);
+      const recorded = await recordOutcome(db, messageId, menuDecision);
+      return { status: "processed", conversationId: message.conversation_id, outcome: menuDecision, recorded };
+    }
+  }
 
   const outcome = await decide(
     {
@@ -55,7 +84,7 @@ export async function processInboundMessage(
       transcript: history,
       articles,
       senderHandle: conversation?.customer_handle ?? null,
-      afterHours: afterHours(hours, now),
+      afterHours: opening,
     },
     deps,
   );

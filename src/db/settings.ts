@@ -46,3 +46,21 @@ export function getBusinessHours(db: Queryable): Promise<BusinessHours | null> {
 export function getEnabledModules(db: Queryable): Promise<ModuleName[]> {
   return getSetting<ModuleName[]>(db, "modules", z.array(z.enum(MODULES)), []);
 }
+
+// Welcome menu (owner-written numbered menu). Stored under the 'welcome_menu' key; null when the
+// client has not set one up.
+import type { MenuSettings } from "../core/menu.ts";
+const MenuOptionSchema = z.union([
+  z.object({ label: z.string(), action: z.literal("text"), text: z.string() }),
+  z.object({ label: z.string(), action: z.literal("article"), articleId: z.string() }),
+  z.object({ label: z.string(), action: z.literal("handoff") }),
+]);
+const MenuSettingsSchema = z.object({
+  enabled: z.boolean(),
+  keywords: z.array(z.string()),
+  intro: z.string(),
+  options: z.array(MenuOptionSchema),
+});
+export function getMenuSettings(db: Queryable): Promise<MenuSettings | null> {
+  return getSetting<MenuSettings | null>(db, "welcome_menu", MenuSettingsSchema.nullable(), null);
+}
