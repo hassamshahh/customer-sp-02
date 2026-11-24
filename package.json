@@ -1,0 +1,33 @@
+{
+  "name": "customer-sp-02",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Reusable per-client WhatsApp + email support automation. One deployment per client.",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run --config vitest.local.config.mts",
+    "test:watch": "vitest --config vitest.local.config.mts",
+    "evals": "tsx evals/run.ts",
+    "db:migrate": "tsx scripts/migrate.ts",
+    "setup": "tsx scripts/setup.ts",
+    "kb:import": "tsx scripts/kb-import.ts",
+    "test-chat": "tsx scripts/test-chat.ts"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^0.127.0",
+    "pg": "^8.23.0",
+    "zod": "^4.6.5"
+  },
+  "devDependencies": {
+    "@types/node": "^24.13.6",
+    "@types/pg": "^8.23.1",
+    "embedded-postgres": "^17.10.0-beta.17",
+    "tsx": "^4.23.15",
+    "typescript": "^5",
+    "vitest": "^5.0.1"
+  }
+}
