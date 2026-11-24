@@ -1,0 +1,211 @@
+import type pg from "pg";
+import type { Queryable } from "./client.ts";
+import { withTransaction } from "./client.ts";
+import type { ApprovedArticle, TranscriptMessage } from "../core/types.ts";
+import type { Outcome } from "../core/pipeline.ts";
+import { toDecisionRecord } from "../core/audit.ts";
+
+const TRANSCRIPT_LIMIT = 12;
+const KIT = ""; // single-tenant: core's workspace id is unused here.
+
+export type Channel = "test_chat" | "email" | "whatsapp";
+
+// Approved knowledge only (invariant 1). Version is always 1 in the kit: editing an approved
+// article drops it back to draft, so what is approved is what is served.
+export async function approvedArticles(db: Queryable): Promise<ApprovedArticle[]> {
+  const { rows } = await db.query<{ id: string; title: string; body: string }>(
+    "select id, title, body from articles where status = 'approved' order by created_at",
+  );
+  return rows.map((r) => ({ id: r.id, version: 1, title: r.title, body: r.body }));
+}
+
+export type ConversationRow = {
+  id: string;
+  channel: Channel;
+  customer_handle: string | null;
+  status: "open" | "needs_human" | "resolved";
+  paused_until: Date | null;
+};
+
+export async function getConversation(db: Queryable, id: string): Promise<ConversationRow | null> {
+  const { rows } = await db.query<ConversationRow>(
+    "select id, channel, customer_handle, status, paused_until from conversations where id = $1",
+    [id],
+  );
+  return rows[0] ?? null;
+}
+
+// Find the most recent conversation for this sender on this channel, or start one. Keeps a
+// customer's messages in a single thread.
+export async function ensureConversation(
+  db: pg.Pool,
+  input: { channel: Channel; customerName: string; customerHandle: string | null },
+): Promise<string> {
+  if (input.customerHandle) {
+    const found = await db.query<{ id: string }>(
+      "select id from conversations where channel = $1 and customer_handle = $2 order by last_message_at desc limit 1",
+      [input.channel, input.customerHandle],
+    );
+    if (found.rows[0]) return found.rows[0].id;
+  }
+  const { rows } = await db.query<{ id: string }>(
+    "insert into conversations (channel, customer_name, customer_handle) values ($1, $2, $3) returning id",
+    [input.channel, input.customerName, input.customerHandle],
+  );
+  return rows[0]!.id;
+}
+
+// Store an inbound customer message. Idempotent on provider_message_id (vendors retry webhooks):
+// a duplicate returns the first message's id and duplicate: true, and is not processed again.
+export async function insertInboundMessage(
+  db: pg.Pool,
+  input: { conversationId: string; channel: Channel; body: string; providerMessageId?: string | null },
+): Promise<{ messageId: string; duplicate: boolean }> {
+  if (input.providerMessageId) {
+    const existing = await db.query<{ id: string }>("select id from messages where provider_message_id = $1", [
+      input.providerMessageId,
+    ]);
+    if (existing.rows[0]) return { messageId: existing.rows[0].id, duplicate: true };
+  }
+  const { rows } = await db.query<{ id: string }>(
+    "insert into messages (conversation_id, channel, direction, author, body, provider_message_id)" +
+      " values ($1, $2, 'inbound', 'customer', $3, $4)" +
+      " on conflict (provider_message_id) where provider_message_id is not null do nothing returning id",
+    [input.conversationId, input.channel, input.body, input.providerMessageId ?? null],
+  );
+  if (rows[0]) {
+    await db.query("update conversations set last_message_at = now() where id = $1", [input.conversationId]);
+    return { messageId: rows[0].id, duplicate: false };
+  }
+  // Lost the race: another worker inserted the same provider id. Return theirs.
+  const again = await db.query<{ id: string }>("select id from messages where provider_message_id = $1", [
+    input.providerMessageId,
+  ]);
+  return { messageId: again.rows[0]!.id, duplicate: true };
+}
+
+export type MessageRow = {
+  id: string;
+  conversation_id: string;
+  direction: string;
+  created_at: Date;
+  channel: Channel;
+};
+
+export async function getMessage(db: Queryable, id: string): Promise<MessageRow | null> {
+  const { rows } = await db.query<MessageRow>(
+    "select id, conversation_id, direction, created_at, channel from messages where id = $1",
+    [id],
+  );
+  return rows[0] ?? null;
+}
+
+// Transcript up to and including the given message, oldest first, capped.
+export async function transcript(db: Queryable, conversationId: string, upToCreatedAt: Date): Promise<TranscriptMessage[]> {
+  const { rows } = await db.query<{ author: "customer" | "ai" | "human"; body: string }>(
+    "select author, body from messages where conversation_id = $1 and created_at <= $2 order by created_at desc limit $3",
+    [conversationId, upToCreatedAt, TRANSCRIPT_LIMIT],
+  );
+  return rows.reverse();
+}
+
+export async function decisionExists(db: Queryable, messageId: string): Promise<boolean> {
+  const { rows } = await db.query("select 1 from decisions where message_id = $1", [messageId]);
+  return rows.length > 0;
+}
+
+export type RecordResult = { decisionId: string; outboundMessageIds: string[] };
+
+// Mirrors the old record_pipeline_outcome: write the audit row and, for an auto-reply (or an
+// autopilot holding message), a pending outbound message — all in one transaction. Idempotent per
+// inbound message. test_chat outbound is stored already delivered; real channels start 'pending'
+// and are handed to the provider separately (so a provider outage can't undo the audit row).
+export async function recordOutcome(db: pg.Pool, messageId: string, outcome: Outcome): Promise<RecordResult> {
+  return withTransaction(db, async (client) => {
+    const msg = await client.query<{ conversation_id: string; channel: Channel }>(
+      "select conversation_id, channel from messages where id = $1 and direction = 'inbound' for update",
+      [messageId],
+    );
+    if (!msg.rows[0]) throw new Error("Inbound message not found");
+    const conversationId = msg.rows[0].conversation_id;
+    const channel = msg.rows[0].channel;
+
+    const existing = await client.query<{ id: string }>("select id from decisions where message_id = $1", [messageId]);
+    if (existing.rows[0]) return { decisionId: existing.rows[0].id, outboundMessageIds: [] };
+
+    const r = toDecisionRecord(KIT, messageId, outcome);
+    const inserted = await client.query<{ id: string }>(
+      "insert into decisions (" +
+        "conversation_id, message_id, mode, language, intent, risk_flags, confidence, decision," +
+        " escalation_reason, escalation_detail, reply_text, citations, suggestion_text," +
+        " suggestion_citations, suggestion_warnings, summary, model, input_tokens, output_tokens, error" +
+        ") values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20) returning id",
+      [
+        conversationId,
+        messageId,
+        r.mode,
+        r.language,
+        r.intent,
+        r.risk_flags,
+        r.confidence,
+        r.decision,
+        r.escalation_reason,
+        r.escalation_detail,
+        r.reply_text,
+        JSON.stringify(r.citations),
+        r.suggestion_text,
+        JSON.stringify(r.suggestion_citations),
+        r.suggestion_warnings,
+        r.summary === null || r.summary === undefined ? null : JSON.stringify(r.summary),
+        r.model,
+        r.input_tokens,
+        r.output_tokens,
+        r.error,
+      ],
+    );
+    const decisionId = inserted.rows[0]!.id;
+    const outboundMessageIds: string[] = [];
+
+    const addOutbound = async (body: string) => {
+      const status = channel === "test_chat" ? "delivered" : "pending";
+      const out = await client.query<{ id: string }>(
+        "insert into messages (conversation_id, channel, direction, author, body, delivery_status) values ($1,$2,'outbound','ai',$3,$4) returning id",
+        [conversationId, channel, body, status],
+      );
+      outboundMessageIds.push(out.rows[0]!.id);
+    };
+
+    if (outcome.decision === "auto_reply") {
+      await addOutbound(outcome.reply);
+    } else if (outcome.decision === "escalate" && outcome.holdingText) {
+      await addOutbound(outcome.holdingText);
+    }
+    // 'draft' (shadow) stores the suggestion in the decision row; a human sends it. The staff
+    // alert is handled by the handoff layer.
+
+    const status = outcome.decision === "auto_reply" ? "open" : "needs_human";
+    await client.query("update conversations set status = $1, last_message_at = now() where id = $2", [status, conversationId]);
+
+    return { decisionId, outboundMessageIds };
+  });
+}
+
+// Outbound messages still waiting to be handed to a provider (real channels only).
+export async function pendingOutbound(
+  db: Queryable,
+  conversationId: string,
+): Promise<{ id: string; channel: Channel; body: string }[]> {
+  const { rows } = await db.query<{ id: string; channel: Channel; body: string }>(
+    "select id, channel, body from messages where conversation_id = $1 and direction = 'outbound' and delivery_status = 'pending' order by created_at",
+    [conversationId],
+  );
+  return rows;
+}
+
+export async function markDelivered(db: Queryable, messageId: string): Promise<void> {
+  await db.query("update messages set delivery_status = 'delivered' where id = $1", [messageId]);
+}
+
+export async function markFailed(db: Queryable, messageId: string): Promise<void> {
+  await db.query("update messages set delivery_status = 'failed' where id = $1", [messageId]);
+}

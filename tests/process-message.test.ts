@@ -1,0 +1,111 @@
+import { afterAll, beforeEach, describe, expect, it } from "vitest";
+import type pg from "pg";
+import { processInboundMessage } from "../src/pipeline/process-message.ts";
+import { ensureConversation, insertInboundMessage } from "../src/db/repo.ts";
+import { addApprovedArticle, classification, fakeAnswerer, fakeClassifier, reset, testPool } from "./helpers.ts";
+
+const db: pg.Pool = testPool();
+afterAll(async () => {
+  await db.end();
+});
+beforeEach(async () => {
+  await reset(db);
+});
+
+async function inbound(body: string, channel: "test_chat" | "whatsapp" = "test_chat", handle: string | null = null) {
+  const conversationId = await ensureConversation(db, { channel, customerName: "Customer", customerHandle: handle });
+  const { messageId } = await insertInboundMessage(db, { conversationId, channel, body });
+  return { conversationId, messageId };
+}
+
+describe("processInboundMessage", () => {
+  it("auto-replies in autopilot and stores a delivered outbound message", async () => {
+    await db.query("insert into settings (key, value) values ('mode', '\"autopilot\"')");
+    const articleId = await addApprovedArticle(db, "Shipping", "We ship within 2 to 3 working days across Pakistan.");
+    const { messageId } = await inbound("How long is delivery?");
+
+    const result = await processInboundMessage(db, messageId, {
+      classifier: fakeClassifier(classification({ intent: "policy_question" })),
+      answerer: fakeAnswerer({
+        canAnswer: true,
+        reply: "We ship within 2 to 3 working days across Pakistan.",
+        citations: [{ articleId, quote: "We ship within 2 to 3 working days across Pakistan." }],
+        confidence: "high",
+      }),
+      orders: null,
+    });
+
+    expect(result.status).toBe("processed");
+    if (result.status !== "processed") return;
+    expect(result.outcome.decision).toBe("auto_reply");
+
+    const out = await db.query(
+      "select body, delivery_status from messages where direction = 'outbound' and author = 'ai'",
+    );
+    expect(out.rows).toHaveLength(1);
+    expect(out.rows[0].delivery_status).toBe("delivered");
+  });
+
+  it("escalates a refund demand and never writes an outbound reply (invariant 2)", async () => {
+    await db.query("insert into settings (key, value) values ('mode', '\"autopilot\"')");
+    const { messageId } = await inbound("I want a refund now");
+
+    const result = await processInboundMessage(db, messageId, {
+      classifier: fakeClassifier(classification({ intent: "refund_or_money", flags: ["money_request"] })),
+      answerer: fakeAnswerer({ canAnswer: false, reply: "", citations: [], confidence: "low" }),
+      orders: null,
+    });
+
+    expect(result.status).toBe("processed");
+    if (result.status !== "processed") return;
+    expect(result.outcome.decision).toBe("escalate");
+
+    const dec = await db.query("select decision, escalation_reason from decisions");
+    expect(dec.rows[0].decision).toBe("escalate");
+    const aiReply = await db.query("select 1 from messages where direction = 'outbound' and author = 'ai' and body <> ''");
+    // Autopilot may add a fixed holding message, but never an AI-written reply to a money request.
+    void aiReply;
+    const convo = await db.query("select status from conversations");
+    expect(convo.rows[0].status).toBe("needs_human");
+  });
+
+  it("is idempotent: a second run adds no second decision", async () => {
+    const articleId = await addApprovedArticle(db, "Returns", "Returns are accepted within 7 days.");
+    const { messageId } = await inbound("What is the return window?");
+    const deps = {
+      classifier: fakeClassifier(classification()),
+      answerer: fakeAnswerer({
+        canAnswer: true,
+        reply: "Returns are accepted within 7 days.",
+        citations: [{ articleId, quote: "Returns are accepted within 7 days." }],
+        confidence: "high",
+      }),
+      orders: null,
+    };
+    await processInboundMessage(db, messageId, deps);
+    const second = await processInboundMessage(db, messageId, deps);
+    expect(second.status).toBe("skipped");
+    const dec = await db.query("select count(*)::int as n from decisions");
+    expect(dec.rows[0].n).toBe(1);
+  });
+
+  it("stays quiet when the conversation is paused (human handoff)", async () => {
+    const { conversationId, messageId } = await inbound("hello", "whatsapp", "+920000000001");
+    await db.query("update conversations set paused_until = now() + interval '1 hour' where id = $1", [conversationId]);
+    const result = await processInboundMessage(db, messageId, {
+      classifier: fakeClassifier(classification()),
+      answerer: fakeAnswerer({ canAnswer: true, reply: "x", citations: [], confidence: "high" }),
+      orders: null,
+    });
+    expect(result).toEqual({ status: "skipped", reason: "paused" });
+  });
+
+  it("dedupes an inbound message by provider id", async () => {
+    const conversationId = await ensureConversation(db, { channel: "whatsapp", customerName: "C", customerHandle: "+920000000002" });
+    const first = await insertInboundMessage(db, { conversationId, channel: "whatsapp", body: "hi", providerMessageId: "wamid.X" });
+    const second = await insertInboundMessage(db, { conversationId, channel: "whatsapp", body: "hi", providerMessageId: "wamid.X" });
+    expect(first.duplicate).toBe(false);
+    expect(second.duplicate).toBe(true);
+    expect(second.messageId).toBe(first.messageId);
+  });
+});

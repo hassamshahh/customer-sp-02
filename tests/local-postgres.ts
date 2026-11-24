@@ -33,7 +33,12 @@ export async function startLocalPostgres() {
     url: localDatabaseUrl(),
     stop: async () => {
       await server.stop();
-      rmSync(DATA_DIR, { recursive: true, force: true });
+      // On Windows the data dir can stay briefly locked after stop; a leftover temp dir is harmless.
+      try {
+        rmSync(DATA_DIR, { recursive: true, force: true });
+      } catch {
+        /* ignore */
+      }
     },
   };
 }
