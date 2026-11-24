@@ -16,10 +16,13 @@
     "db:migrate": "tsx scripts/migrate.ts",
     "setup": "tsx scripts/setup.ts",
     "kb:import": "tsx scripts/kb-import.ts",
-    "test-chat": "tsx scripts/test-chat.ts"
+    "test-chat": "tsx scripts/test-chat.ts",
+    "set-password": "tsx scripts/set-password.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.127.0",
+    "@mozilla/readability": "^0.6.0",
+    "undici": "^7.30.0",
     "hono": "^4.6.14",
     "linkedom": "^0.18.13",
     "pg": "^8.23.0",

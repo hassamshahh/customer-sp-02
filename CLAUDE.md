@@ -87,7 +87,7 @@ npm run evals       # golden set; watch false auto-replies (must stay 0); costs 
 - [x] 1. Skeleton: config, migrations, embedded-PG test harness. Core ported, tests green.
 - [x] 2. Evals ported (golden set + free dataset check in CI).
 - [x] 3. WhatsApp + email channels, dispatch, webhook app (Hono), test-chat CLI.
-- [ ] 4. Knowledge import + approved-article grounding; settings page login + Policies.
+- [x] 4. Knowledge import (CLI + page) + approved-article grounding; settings page login + Policies.
 - [ ] 5. Handoff: alert-only, then coexistence.
 - [ ] 6. Modules: orders, COD, broadcasts/STOP, carts, welcome menu, weekly report; Settings/Activity pages.
 - [ ] 7. Owner alerts, /health, setup CLI, docs/new-client.md.
