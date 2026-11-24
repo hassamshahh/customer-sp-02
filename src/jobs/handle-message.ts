@@ -3,8 +3,10 @@
 // is separate from processInboundMessage so the pure orchestration can be tested without the
 // dispatch and alert side effects.
 import type pg from "pg";
-import { processInboundMessage, defaultDeps, type ProcessResult } from "../pipeline/process-message.ts";
+import { processInboundMessage, type ProcessResult } from "../pipeline/process-message.ts";
 import type { PipelineDeps } from "../core/pipeline.ts";
+import { AnthropicAnswerer, AnthropicClassifier } from "../integrations/anthropic/support-models.ts";
+import { loadOrderLookup } from "../integrations/orders.ts";
 import { dispatchPendingOutbound, liveSenders, type Senders } from "../channels/dispatch.ts";
 import { notifyStaffOfHandoff, type NotifyDeps } from "../alerts/notify-staff.ts";
 
@@ -17,7 +19,12 @@ export type HandleDeps = {
 export type HandleResult = ProcessResult & { dispatched?: number; alerted?: boolean };
 
 export async function handleInboundMessage(db: pg.Pool, messageId: string, deps: HandleDeps = {}): Promise<HandleResult> {
-  const result = await processInboundMessage(db, messageId, deps.pipeline ?? defaultDeps());
+  // In production (no injected pipeline) build the real deps, wiring the order lookup only when the
+  // orders module is on and Shopify is configured.
+  const pipeline: PipelineDeps =
+    deps.pipeline ??
+    { classifier: new AnthropicClassifier(), answerer: new AnthropicAnswerer(), orders: await loadOrderLookup(db) };
+  const result = await processInboundMessage(db, messageId, pipeline);
   if (result.status !== "processed") return result;
 
   // Send any auto-reply or autopilot holding message that was stored as pending.

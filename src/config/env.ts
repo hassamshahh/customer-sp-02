@@ -15,6 +15,10 @@ const EnvSchema = z.object({
   ANTHROPIC_API_KEY: nonEmpty.optional(),
   ANTHROPIC_WORKSPACE_ID: nonEmpty.optional(),
 
+  // Shopify (read-only order lookup)
+  SHOPIFY_SHOP_DOMAIN: nonEmpty.optional(),
+  SHOPIFY_ACCESS_TOKEN: nonEmpty.optional(),
+
   // WhatsApp (Meta Cloud API)
   WHATSAPP_PHONE_NUMBER_ID: nonEmpty.optional(),
   WHATSAPP_ACCESS_TOKEN: nonEmpty.optional(),
