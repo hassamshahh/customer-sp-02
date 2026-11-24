@@ -4,6 +4,13 @@ import { getCookie, setCookie } from "hono/cookie";
 import { csrfOk, issueSession, readSession, verifyPassword, type Session } from "./auth.ts";
 import { listArticles, getArticle, setStatus, updateArticle, type Article } from "../db/articles.ts";
 import { importFromText, importFromUrl } from "../knowledge/import.ts";
+import { getBusinessHours, getEnabledModules, getMode, setSetting } from "../db/settings.ts";
+import { businessHoursProblem, type BusinessHours } from "../core/business-hours.ts";
+import { MODULES, type ModuleName } from "../config/client.ts";
+import { consentCounts, importOptIn } from "../db/contacts.ts";
+import { recentActivity } from "../db/repo.ts";
+import { sendBroadcast } from "../outreach/broadcast.ts";
+import { settingsView, broadcastsView, activityView } from "./views.ts";
 import type { KnowledgeStructurer } from "../core/types.ts";
 import { page, esc, articlesView, loginView } from "./views.ts";
 
@@ -41,14 +48,14 @@ export function createAdminApp(deps: AdminDeps): Hono {
 
   app.get("/login", (c) => {
     if (sessionOf(c)) return c.redirect("/");
-    return c.html(page(config.businessName, loginView(null)));
+    return c.html(page(config.businessName, loginView(null), false));
   });
 
   app.post("/login", async (c) => {
     const form = await c.req.parseBody();
     const password = typeof form.password === "string" ? form.password : "";
     if (!verifyPassword(password, config.adminPasswordHash)) {
-      return c.html(page(config.businessName, loginView("Wrong password.")), 401);
+      return c.html(page(config.businessName, loginView("Wrong password."), false), 401);
     }
     const { cookie } = issueSession(config.sessionSecret);
     setSession(c, cookie);
@@ -77,10 +84,11 @@ export function createAdminApp(deps: AdminDeps): Hono {
   // State-changing routes: require a valid CSRF token from the signed session.
   const requireCsrf = async (
     c: Context,
-  ): Promise<{ session: Session; form: Record<string, string | File> } | Response> => {
+  ): Promise<{ session: Session; form: Record<string, string | File | (string | File)[]> } | Response> => {
     const session = sessionOf(c);
     if (!session) return c.redirect("/login");
-    const form = await c.req.parseBody();
+    // { all: true } so a repeated checkbox field (modules) comes back as an array.
+    const form = await c.req.parseBody({ all: true });
     const token = typeof form._csrf === "string" ? form._csrf : undefined;
     if (!csrfOk(session, token)) return c.text("bad csrf", 403);
     return { session, form };
@@ -126,6 +134,87 @@ export function createAdminApp(deps: AdminDeps): Hono {
       void error;
       return c.redirect("/?msg=import_failed");
     }
+  });
+
+  app.get("/settings", async (c) => {
+    const session = guard(c);
+    if (session instanceof Response) return session;
+    const [mode, modules, hours] = await Promise.all([getMode(db), getEnabledModules(db), getBusinessHours(db)]);
+    return c.html(page(config.businessName, settingsView({ mode, modules, hours }, session.csrf, c.req.query("msg") ?? null)));
+  });
+
+  app.post("/settings", async (c) => {
+    const checked = await requireCsrf(c);
+    if (checked instanceof Response) return checked;
+    const { form } = checked;
+    const str = (k: string) => (typeof form[k] === "string" ? (form[k] as string).trim() : "");
+    const mode = str("mode") === "autopilot" ? "autopilot" : "shadow";
+    // parseBody gives a single value or an array for a repeated checkbox field.
+    const rawModules = form.modules;
+    const selected = (Array.isArray(rawModules) ? rawModules : rawModules ? [rawModules] : []).filter(
+      (m): m is ModuleName => typeof m === "string" && (MODULES as readonly string[]).includes(m),
+    );
+    await setSetting(db, "mode", mode);
+    await setSetting(db, "modules", selected);
+
+    const tz = str("tz");
+    if (tz) {
+      const hours: BusinessHours = {
+        timezone: tz,
+        days: str("days").split(",").map((d) => Number(d.trim())).filter((n) => Number.isInteger(n)),
+        open: str("open"),
+        close: str("close"),
+      };
+      if (businessHoursProblem(hours)) return c.redirect("/settings?msg=hours_invalid");
+      await setSetting(db, "business_hours", hours);
+    } else {
+      await setSetting(db, "business_hours", null);
+    }
+    return c.redirect("/settings?msg=saved");
+  });
+
+  app.get("/broadcasts", async (c) => {
+    const session = guard(c);
+    if (session instanceof Response) return session;
+    return c.html(page(config.businessName, broadcastsView(await consentCounts(db), session.csrf, c.req.query("msg") ?? null)));
+  });
+
+  app.post("/broadcasts/send", async (c) => {
+    const checked = await requireCsrf(c);
+    if (checked instanceof Response) return checked;
+    const { form } = checked;
+    const template = typeof form.template === "string" ? form.template.trim() : "";
+    const language = typeof form.language === "string" ? form.language.trim() || "en" : "en";
+    if (!template) return c.redirect("/broadcasts?msg=Give a template name.");
+    try {
+      const r = await sendBroadcast(db, { templateName: template, language });
+      return c.redirect(`/broadcasts?msg=${encodeURIComponent(`Sent to ${r.sent} of ${r.audience} (${r.failed} failed).`)}`);
+    } catch (error) {
+      return c.redirect(`/broadcasts?msg=${encodeURIComponent((error as Error).message)}`);
+    }
+  });
+
+  app.post("/broadcasts/import", async (c) => {
+    const checked = await requireCsrf(c);
+    if (checked instanceof Response) return checked;
+    const { form } = checked;
+    const text = typeof form.contacts === "string" ? form.contacts : "";
+    const rows = text
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .map((line) => {
+        const [phone, ...rest] = line.split(",");
+        return { phone: (phone ?? "").trim(), name: rest.join(",").trim() || null };
+      });
+    const r = await importOptIn(db, rows);
+    return c.redirect(`/broadcasts?msg=${encodeURIComponent(`Imported ${r.added}; skipped ${r.skippedOptedOut} who opted out.`)}`);
+  });
+
+  app.get("/activity", async (c) => {
+    const session = guard(c);
+    if (session instanceof Response) return session;
+    return c.html(page(config.businessName, activityView(await recentActivity(db, 50))));
   });
 
   return app;

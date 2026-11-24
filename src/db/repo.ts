@@ -207,6 +207,27 @@ export async function recordOutcome(db: pg.Pool, messageId: string, outcome: Out
   });
 }
 
+export type ActivityRow = {
+  created_at: Date;
+  channel: Channel;
+  decision: string;
+  intent: string | null;
+  escalation_reason: string | null;
+  reply_text: string | null;
+};
+
+// Recent AI decisions for the Activity page (read-only). The customer's own message is not shown
+// here; the reply/summary and the reason are.
+export async function recentActivity(db: Queryable, limit = 50): Promise<ActivityRow[]> {
+  const { rows } = await db.query<ActivityRow>(
+    "select d.created_at, c.channel, d.decision, d.intent, d.escalation_reason, d.reply_text" +
+      " from decisions d join conversations c on c.id = d.conversation_id" +
+      " order by d.created_at desc limit $1",
+    [limit],
+  );
+  return rows;
+}
+
 // Outbound messages still waiting to be handed to a provider (real channels only).
 export async function pendingOutbound(
   db: Queryable,

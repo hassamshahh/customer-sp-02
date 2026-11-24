@@ -21,6 +21,8 @@ import {
   type RecordResult,
 } from "../db/repo.ts";
 import { getBusinessHours, getEnabledModules, getMenuSettings, getMode } from "../db/settings.ts";
+import { setConsent } from "../db/contacts.ts";
+import { consentKeyword, consentReply } from "../outreach/consent.ts";
 import type { TranscriptMessage } from "../core/types.ts";
 
 function lastCustomerText(history: TranscriptMessage[]): string {
@@ -59,6 +61,33 @@ export async function processInboundMessage(
     getEnabledModules(db),
   ]);
   const opening = afterHours(hours, now);
+  const latest = lastCustomerText(history);
+
+  // STOP / JOIN for marketing is handled before everything else, in both modes, and confirmed
+  // once: ignoring a STOP is the fastest way to get a WhatsApp number restricted. Only when the
+  // broadcasts module (which is the only thing that ever sends marketing) is on.
+  if (modules.includes("broadcasts") && message.channel === "whatsapp" && conversation?.customer_handle) {
+    const keyword = consentKeyword(latest);
+    if (keyword) {
+      await setConsent(db, {
+        phone: conversation.customer_handle,
+        consent: keyword.consent,
+        source: keyword.consent === "opted_out" ? "stop" : "keyword",
+      });
+      const reply: Outcome = {
+        mode,
+        classification: null,
+        keywordFlags: [],
+        usage: [],
+        decision: "auto_reply",
+        reply: consentReply(keyword.consent, keyword.language),
+        citations: [],
+        confidence: "template",
+      };
+      const recorded = await recordOutcome(db, messageId, reply);
+      return { status: "processed", conversationId: message.conversation_id, outcome: reply, recorded };
+    }
+  }
 
   // The welcome menu answers before the AI, in both modes, and is not an AI reply: every word is
   // the business's own or an approved article. Only when the module is switched on.
@@ -66,7 +95,7 @@ export async function processInboundMessage(
     const settings = await getMenuSettings(db);
     const step = menuStep({
       settings,
-      message: lastCustomerText(history),
+      message: latest,
       menuShownAt: await getMenuShownAt(db, message.conversation_id),
       now,
     });

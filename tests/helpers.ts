@@ -6,10 +6,9 @@ export function testPool(): pg.Pool {
   return new pg.Pool({ connectionString: inject("testDatabaseUrl"), max: 3 });
 }
 
-// Empty every data table between tests. settings is not truncated per-test by default; pass it in
-// when a test changes settings.
+// Empty every data table between tests.
 export async function reset(db: pg.Pool): Promise<void> {
-  await db.query("truncate decisions, messages, conversations, articles, settings restart identity cascade");
+  await db.query("truncate decisions, messages, conversations, articles, settings, contacts restart identity cascade");
 }
 
 export async function addApprovedArticle(db: pg.Pool, title: string, body: string): Promise<string> {
