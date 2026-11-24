@@ -15,6 +15,9 @@ export const WHATSAPP_LIMITS = {
   // WhatsApp hard-caps a text body at 4096 characters.
   maxBodyChars: 4096,
   graphApiVersion: "v23.0",
+  // When a staff member replies from the WhatsApp Business app (coexistence), the bot stays quiet
+  // on that conversation for this long, so the AI and the human never both reply.
+  coexistencePauseMinutes: 180,
 } as const;
 
 // Outbound email goes through Resend when its key is set, otherwise Postmark. Inbound is always

@@ -26,7 +26,7 @@ export function defaultDeps(): PipelineDeps {
 
 export type ProcessResult =
   | { status: "skipped"; reason: "already_decided" | "paused" | "not_inbound" }
-  | { status: "processed"; outcome: Outcome; recorded: RecordResult };
+  | { status: "processed"; conversationId: string; outcome: Outcome; recorded: RecordResult };
 
 export async function processInboundMessage(
   db: pg.Pool,
@@ -61,5 +61,5 @@ export async function processInboundMessage(
   );
 
   const recorded = await recordOutcome(db, messageId, outcome);
-  return { status: "processed", outcome, recorded };
+  return { status: "processed", conversationId: message.conversation_id, outcome, recorded };
 }

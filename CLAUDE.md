@@ -88,7 +88,7 @@ npm run evals       # golden set; watch false auto-replies (must stay 0); costs 
 - [x] 2. Evals ported (golden set + free dataset check in CI).
 - [x] 3. WhatsApp + email channels, dispatch, webhook app (Hono), test-chat CLI.
 - [x] 4. Knowledge import (CLI + page) + approved-article grounding; settings page login + Policies.
-- [ ] 5. Handoff: alert-only, then coexistence.
+- [x] 5. Handoff: staff alert (email + WhatsApp template) and coexistence pause.
 - [ ] 6. Modules: orders, COD, broadcasts/STOP, carts, welcome menu, weekly report; Settings/Activity pages.
 - [ ] 7. Owner alerts, /health, setup CLI, docs/new-client.md.
 - [ ] 8. First client.

@@ -14,6 +14,7 @@ const config: WebhookConfig = {
   whatsappVerifyToken: "verify-token",
   postmarkWebhookToken: "pm-token",
   ourEmailAddresses: ["support@shop.example"],
+  handoff: "coexistence",
 };
 
 let enqueued: string[] = [];

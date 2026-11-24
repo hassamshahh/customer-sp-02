@@ -202,6 +202,33 @@ export async function pendingOutbound(
   return rows;
 }
 
+// Coexistence: a staff member replied from the WhatsApp Business app. Pause the bot on that
+// conversation and record the staff message in the thread (and audit). Idempotent on the echo's
+// provider id. Returns whether a conversation was found and paused.
+export async function recordStaffEcho(
+  db: pg.Pool,
+  input: { customer: string; providerMessageId: string; body: string | null; pauseUntil: Date },
+): Promise<{ paused: boolean }> {
+  const convo = await db.query<{ id: string }>(
+    "select id from conversations where channel = 'whatsapp' and customer_handle = $1 order by last_message_at desc limit 1",
+    [input.customer],
+  );
+  const conversationId = convo.rows[0]?.id;
+  if (!conversationId) return { paused: false };
+
+  await db.query(
+    "insert into messages (conversation_id, channel, direction, author, body, provider_message_id, delivery_status)" +
+      " values ($1, 'whatsapp', 'outbound', 'human', $2, $3, 'delivered')" +
+      " on conflict (provider_message_id) where provider_message_id is not null do nothing",
+    [conversationId, input.body ?? "[staff replied from the WhatsApp app]", input.providerMessageId],
+  );
+  await db.query("update conversations set paused_until = $2, status = 'needs_human', last_message_at = now() where id = $1", [
+    conversationId,
+    input.pauseUntil,
+  ]);
+  return { paused: true };
+}
+
 export async function markDelivered(db: Queryable, messageId: string): Promise<void> {
   await db.query("update messages set delivery_status = 'delivered' where id = $1", [messageId]);
 }

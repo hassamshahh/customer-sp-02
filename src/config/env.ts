@@ -37,6 +37,9 @@ const EnvSchema = z.object({
 
   // Owner (operator) alerts
   OPERATOR_ALERT_EMAIL: nonEmpty.optional(),
+
+  // The public URL of this deployment, used in staff-alert links to the settings page.
+  SITE_URL: nonEmpty.optional(),
 });
 
 export type Env = z.infer<typeof EnvSchema>;
