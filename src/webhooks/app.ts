@@ -7,6 +7,7 @@ import { parseStaffEchoes } from "../channels/whatsapp/echoes.ts";
 import { parseInboundEmail, postmarkInboundSchema } from "../channels/email/inbound.ts";
 import { ensureConversation, insertInboundMessage, recordStaffEcho, type Channel } from "../db/repo.ts";
 import { WHATSAPP_LIMITS } from "../config/channels.ts";
+import { healthReport, runHealthChecks } from "../alerts/health.ts";
 
 // Enqueue one stored inbound message for processing. In production this triggers the Trigger.dev
 // task; in tests it is an inline spy. The webhook answers 2xx only after the message is stored
@@ -42,7 +43,11 @@ export function createApp(deps: WebhookDeps): Hono {
   const app = new Hono();
   const { db, enqueue, config } = deps;
 
-  app.get("/health", (c) => c.json({ ok: true }));
+  // Polled by an outside uptime monitor: database reachable, and background jobs still running.
+  app.get("/health", async (c) => {
+    const report = healthReport(await runHealthChecks(db));
+    return c.json(report.body, report.status, { "Cache-Control": "no-store" });
+  });
 
   // Meta's subscription handshake.
   app.get("/webhooks/whatsapp", (c) => {
@@ -93,10 +98,13 @@ export function createApp(deps: WebhookDeps): Hono {
         channel: "whatsapp",
         body: m.body,
         providerMessageId: m.providerMessageId,
+        buttonPayload: m.buttonPayload,
+        // A message we cannot read (photo, voice) is still queued, but the job hands it straight to
+        // a person: no model ever runs on it.
+        humanReason: m.requiresHuman ? "unreadable_message" : null,
       });
-      // A message we cannot read (photo, voice) is stored for the thread but never run through the
-      // pipeline; a duplicate was already handled.
-      if (!duplicate && !m.requiresHuman) {
+      // A duplicate was already handled.
+      if (!duplicate) {
         await enqueue(messageId);
         enqueued.push(messageId);
       }
@@ -133,6 +141,9 @@ export function createApp(deps: WebhookDeps): Hono {
       channel: "email",
       body: email.body,
       providerMessageId: email.providerMessageId,
+      // Kept so the reply threads under the customer's email (In-Reply-To, "Re:" subject).
+      subject: email.subject,
+      rfcMessageId: email.rfcMessageId,
     });
     if (!duplicate) await enqueue(messageId);
     return c.json({ ok: true, enqueued: duplicate ? 0 : 1 });

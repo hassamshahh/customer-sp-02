@@ -48,15 +48,27 @@ was ported from there.
 ```
 src/core/         Pure logic, no vendor SDKs (pipeline, classify, grounding, policy, escalation,
                   audit, menu, business-hours, templates). Ported as-is.
-src/config/       env.ts (secrets, fail-loud), client.ts (schema), models.ts, limits.ts.
-src/db/           migrate.ts (runner) + query helpers.
-src/channels/     whatsapp/, email/  (verify, parse, send)  [being built]
-src/integrations/ shopify/, woocommerce/, anthropic/        [being built]
-src/jobs/         Trigger.dev tasks                           [being built]
-app/              Hono: /webhooks/*, /health, settings page   [being built]
+src/config/       env.ts (secrets, fail-loud), client.ts (schema), models.ts, limits.ts,
+                  notifications.ts (system WhatsApp templates).
+src/db/           migrate.ts (runner) + query helpers (repo, settings, contacts, orders, job-runs).
+src/pipeline/     process-message.ts: per-message orchestration (unreadable, COD tap, STOP/JOIN,
+                  welcome menu, then the AI).
+src/channels/     whatsapp/, email/ (verify, parse, send, templates) + dispatch (claim, send, settle).
+src/integrations/ shopify/ (lookup, recent orders, abandoned checkouts), woocommerce/, anthropic/.
+src/orders/       COD + cart rules (pure) and their syncs; cod-tap answers COD buttons.
+src/outreach/     consent (STOP/JOIN) and broadcasts.
+src/alerts/       staff handoff alerts, owner alerts, /health checks.
+src/reports/      weekly report.
+src/jobs/         plain job functions + tasks.ts (every Trigger.dev task and schedule).
+src/webhooks/     Hono webhook app + server.ts (composes webhooks, /health and the settings page).
+src/admin/        settings page (server-rendered HTML).
+src/setup/        what `npm run setup` checks.
+src/server.ts     the Vercel entry (default-exports the Hono app).
+trigger.config.ts Trigger.dev project config (TRIGGER_PROJECT_REF).
 client/           config.ts + knowledge/  (this client's data)
 migrations/       forward-only SQL
 evals/            golden set in all four languages
+docs/new-client.md  the setup and handover checklist
 ```
 
 Core never imports a vendor SDK; channels/integrations implement interfaces in `src/core/types.ts`.
@@ -79,6 +91,7 @@ npm run db:migrate  # apply migrations to DATABASE_URL
 npm run setup       # check env, migrate, register WhatsApp webhook, create templates
 npm run kb:import   # import a client's policies into draft articles
 npm run test-chat   # talk to the pipeline in the terminal
+npm run demo        # whole client end to end: local PG, stand-in Meta/Resend/Shopify, scripted AI; free
 npm run evals       # golden set; watch false auto-replies (must stay 0); costs money — ask first
 ```
 
@@ -89,6 +102,6 @@ npm run evals       # golden set; watch false auto-replies (must stay 0); costs 
 - [x] 3. WhatsApp + email channels, dispatch, webhook app (Hono), test-chat CLI.
 - [x] 4. Knowledge import (CLI + page) + approved-article grounding; settings page login + Policies.
 - [x] 5. Handoff: staff alert (email + WhatsApp template) and coexistence pause.
-- [ ] 6. Modules: orders, COD, broadcasts/STOP, carts, welcome menu, weekly report; Settings/Activity pages.
-- [ ] 7. Owner alerts, /health, setup CLI, docs/new-client.md.
+- [x] 6. Modules: orders, COD, broadcasts/STOP, carts, welcome menu, weekly report; Settings/Activity/Orders pages.
+- [x] 7. Owner alerts, /health, self-healing sweep, setup CLI, Vercel + Trigger.dev wiring, docs/new-client.md.
 - [ ] 8. First client.

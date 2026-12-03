@@ -9,6 +9,7 @@ export const clientConfig = loadClientConfig({
   businessName: "Example Shop",
   languages: ["en", "roman_ur", "ur"],
   timezone: "Asia/Karachi",
+  phoneCountryCode: "92",
   staff: [
     { name: "Owner", whatsapp: "+920000000000", email: "owner@example.com" },
   ],

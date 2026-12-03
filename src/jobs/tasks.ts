@@ -1,0 +1,53 @@
+// Every Trigger.dev task of this deployment. Thin wrappers: the work lives in plain functions that
+// take a database pool (tested without Trigger.dev); this file only says when each runs. Schedules
+// are declared in code, so `npx trigger.dev deploy` creates them; nothing to click in a dashboard.
+import { schedules, task } from "@trigger.dev/sdk";
+import { clientConfig } from "../../client/config.ts";
+import { getPool } from "../db/client.ts";
+import { recordJobRun } from "../db/job-runs.ts";
+import { runOwnerAlerts } from "../alerts/owner.ts";
+import { syncCodOrders } from "../orders/cod-sync.ts";
+import { syncCarts } from "../orders/cart-sync.ts";
+import { handleInboundMessage } from "./handle-message.ts";
+import { runSweep } from "./sweep.ts";
+import { sendWeeklyReport } from "./weekly-report.ts";
+
+// One customer message: pipeline, send, staff alert. Queued by the webhook after the message is
+// stored. Retries are safe: a message already decided is skipped, and the audit row and its
+// outbound reply are written in one transaction.
+export const handleMessageTask = task({
+  id: "handle-message",
+  retry: { maxAttempts: 3, minTimeoutInMs: 2_000, maxTimeoutInMs: 30_000 },
+  run: async (payload: { messageId: string }) => handleInboundMessage(getPool(), payload.messageId),
+});
+
+export const sweepTask = schedules.task({
+  id: "sweep",
+  cron: "*/10 * * * *",
+  run: () => recordJobRun(getPool(), "sweep", () => runSweep(getPool())),
+});
+
+export const syncOrdersTask = schedules.task({
+  id: "sync-orders",
+  cron: "*/10 * * * *",
+  run: () => recordJobRun(getPool(), "sync-orders", () => syncCodOrders(getPool())),
+});
+
+export const syncCartsTask = schedules.task({
+  id: "sync-carts",
+  cron: "*/15 * * * *",
+  run: () => recordJobRun(getPool(), "sync-carts", () => syncCarts(getPool())),
+});
+
+export const ownerAlertsTask = schedules.task({
+  id: "owner-alerts",
+  cron: "*/15 * * * *",
+  run: () => recordJobRun(getPool(), "owner-alerts", () => runOwnerAlerts(getPool())),
+});
+
+// Monday morning in the business's own timezone.
+export const weeklyReportTask = schedules.task({
+  id: "weekly-report",
+  cron: { pattern: "0 9 * * 1", timezone: clientConfig.timezone },
+  run: () => recordJobRun(getPool(), "weekly-report", () => sendWeeklyReport(getPool())),
+});

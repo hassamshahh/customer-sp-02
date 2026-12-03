@@ -1,0 +1,580 @@
+// `npm run demo` — runs this client end to end on your machine, with nothing real involved:
+//   - a throwaway local Postgres (created, migrated, deleted afterwards; never DATABASE_URL);
+//   - the real webhook app, settings page, pipeline, dispatch, staff alerts and scheduled jobs;
+//   - stand-ins for Meta, Resend and Shopify that record what WOULD be sent (any other outside
+//     call is blocked), and a scripted AI instead of Anthropic (free, no key needed).
+// It ignores .env, so it can never message a real customer or touch a real database. It proves the
+// wiring and the safety rules, not the quality of real AI answers (that is `npm run evals`).
+import { createHmac } from "node:crypto";
+import { clientConfig } from "../client/config.ts";
+import { hashPassword } from "../src/admin/auth.ts";
+import { runOwnerAlerts } from "../src/alerts/owner.ts";
+import { sendTextEmail } from "../src/alerts/email.ts";
+import type { Outcome } from "../src/core/pipeline.ts";
+import type { AnswerInput, Answerer, Classification, Classifier, ModelUsage, TranscriptMessage } from "../src/core/types.ts";
+import { closePool, getPool } from "../src/db/client.ts";
+import { recordJobRun } from "../src/db/job-runs.ts";
+import { applyMigrations } from "../src/db/migrate.ts";
+import { ensureConversation, insertInboundMessage } from "../src/db/repo.ts";
+import { setSetting } from "../src/db/settings.ts";
+import { loadOrderLookup } from "../src/integrations/orders.ts";
+import { handleInboundMessage, type HandleResult } from "../src/jobs/handle-message.ts";
+import { runSweep } from "../src/jobs/sweep.ts";
+import { sendWeeklyReport } from "../src/jobs/weekly-report.ts";
+import { syncCarts } from "../src/orders/cart-sync.ts";
+import { syncCodOrders } from "../src/orders/cod-sync.ts";
+import { createServer } from "../src/webhooks/server.ts";
+
+// ---------------------------------------------------------------------------------------------
+// Environment: dummy values only. Every real credential is removed first.
+// ---------------------------------------------------------------------------------------------
+const DEMO_PORT = "55499"; // not the test suite's port, so both can run at once
+for (const key of Object.keys(process.env)) {
+  if (/^(DATABASE_URL|ANTHROPIC_|SHOPIFY_|WOOCOMMERCE_|TRIGGER_|WHATSAPP_|POSTMARK_|RESEND_|EMAIL_|ADMIN_|SESSION_|OPERATOR_|SITE_URL)/.test(key)) {
+    delete process.env[key];
+  }
+}
+const PASSWORD = "demo-password-123";
+const APP_SECRET = "app-secret-demo";
+const PM_TOKEN = "pm-demo-token";
+const SUPPORT_ADDRESS = "help@support.demo-shop.example";
+Object.assign(process.env, {
+  LOCAL_PG_PORT: DEMO_PORT,
+  TRIGGER_SECRET_KEY: "tr_dev_demo",
+  TRIGGER_PROJECT_REF: "proj_demo",
+  SITE_URL: "https://demo-shop.example",
+  SESSION_SECRET: "demo-session-secret-0123456789abcdef",
+  ADMIN_PASSWORD_HASH: hashPassword(PASSWORD),
+  WHATSAPP_PHONE_NUMBER_ID: "PNID123",
+  WHATSAPP_ACCESS_TOKEN: "EAAdemo",
+  WHATSAPP_VERIFY_TOKEN: "verify-demo",
+  WHATSAPP_APP_SECRET: APP_SECRET,
+  WHATSAPP_WABA_ID: "WABA123",
+  POSTMARK_INBOUND_WEBHOOK_TOKEN: PM_TOKEN,
+  EMAIL_INBOUND_DOMAIN: "support.demo-shop.example",
+  EMAIL_INBOUND_LOCAL_PART: "help",
+  EMAIL_FROM_ADDRESS: SUPPORT_ADDRESS,
+  RESEND_API_KEY: "re_demo",
+  SHOPIFY_SHOP_DOMAIN: "demo-shop.myshopify.com",
+  SHOPIFY_ACCESS_TOKEN: "shpat_demo",
+  OPERATOR_ALERT_EMAIL: "operator@demo-ops.example",
+});
+
+// ---------------------------------------------------------------------------------------------
+// Checks
+// ---------------------------------------------------------------------------------------------
+let passed = 0;
+const failed: string[] = [];
+function check(label: string, ok: boolean, extra = ""): void {
+  if (ok) passed += 1;
+  else failed.push(label + (extra ? ` (${extra})` : ""));
+  console.log(`   ${ok ? "PASS" : "FAIL"}  ${label}${extra && !ok ? ` — ${extra}` : ""}`);
+}
+const section = (t: string) => console.log(`\n=== ${t} ===`);
+const step = (t: string) => console.log(`\n-- ${t}`);
+
+// ---------------------------------------------------------------------------------------------
+// The outside world: Meta, Resend and Shopify stand-ins. Anything else is refused.
+// ---------------------------------------------------------------------------------------------
+type Sent = { kind: "whatsapp_text" | "whatsapp_template" | "email"; to: string; summary: string; raw: Record<string, unknown> };
+const sent: Sent[] = [];
+let whatsappFails = false;
+const startedAt = Date.now();
+const iso = (msAgo: number) => new Date(startedAt - msAgo).toISOString();
+let codOrders: unknown[] = [];
+let checkouts: unknown[] = [];
+const lookupOrders: Record<string, unknown> = {
+  "1001": {
+    id: "gid://shopify/Order/1001", name: "#1001", createdAt: iso(3 * 86_400_000), cancelledAt: null,
+    displayFulfillmentStatus: "FULFILLED", displayFinancialStatus: "PAID",
+    email: "ayesha.customer@gmail.com", phone: null, customer: { email: "ayesha.customer@gmail.com", phone: null },
+    shippingAddress: { city: "Lahore", country: "Pakistan", phone: null },
+    lineItems: { nodes: [{ title: "Lawn suit (blue)", quantity: 1 }] },
+    fulfillments: [{ status: "SUCCESS", trackingInfo: [{ number: "TCS-55821", url: "https://tcs.example/track/TCS-55821", company: "TCS" }] }],
+  },
+};
+const TEMPLATES_ON_ACCOUNT = ["maton_team_alert", "maton_cod_confirm", "cart_reminder", "spring_sale"];
+
+const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+
+globalThis.fetch = (async (input: RequestInfo | URL, init: RequestInit = {}) => {
+  const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const body: any = typeof init.body === "string" ? JSON.parse(init.body) : null;
+
+  if (url.startsWith("https://graph.facebook.com/")) {
+    if (url.includes("/message_templates") && (!init.method || init.method === "GET")) {
+      return json({ data: TEMPLATES_ON_ACCOUNT.map((name) => ({ name, language: "en", status: "APPROVED" })) });
+    }
+    if (url.endsWith("/messages")) {
+      if (whatsappFails) return json({ error: { message: "Recipient phone number not in allowed list", code: 131030 } }, 400);
+      if (body.type === "template") {
+        const params = (body.template.components ?? []).flatMap((c: { parameters?: { text?: string; payload?: string }[] }) =>
+          (c.parameters ?? []).map((p) => p.text ?? p.payload),
+        );
+        sent.push({ kind: "whatsapp_template", to: body.to, summary: `template ${body.template.name} [${params.join(" | ")}]`, raw: body });
+      } else {
+        sent.push({ kind: "whatsapp_text", to: body.to, summary: body.text?.body ?? JSON.stringify(body), raw: body });
+      }
+      return json({ messages: [{ id: `wamid.out.${sent.length}` }] });
+    }
+    return json({ success: true });
+  }
+  if (url === "https://api.resend.com/emails") {
+    const to = Array.isArray(body.to) ? body.to.join(", ") : String(body.to);
+    sent.push({ kind: "email", to, summary: `"${body.subject}" — ${String(body.text ?? "").replace(/\s+/g, " ").slice(0, 160)}`, raw: body });
+    return json({ id: `resend-${sent.length}` });
+  }
+  if (url.startsWith("https://demo-shop.myshopify.com/admin/api/")) {
+    const query = String(body.query);
+    if (query.includes("FindOrder")) {
+      const ref = /(\d{4})/.exec(String(body.variables.query))?.[1] ?? "";
+      return json({ data: { orders: { nodes: lookupOrders[ref] ? [lookupOrders[ref]] : [] } } });
+    }
+    if (query.includes("RecentOrders")) return json({ data: { orders: { pageInfo: { hasNextPage: false }, nodes: codOrders } } });
+    if (query.includes("Abandoned")) return json({ data: { abandonedCheckouts: { pageInfo: { hasNextPage: false }, nodes: checkouts } } });
+  }
+  throw new Error(`demo: blocked a call to ${url} (the demo never contacts real services)`);
+}) as typeof fetch;
+
+function showSent(from: number): Sent[] {
+  const list = sent.slice(from);
+  if (!list.length) console.log("   (nothing sent)");
+  for (const m of list) console.log(`   > ${m.kind} to ${m.to}: ${m.summary}`);
+  return list;
+}
+
+// Who this client's staff alerts go to (client/config.ts).
+const staffEmails = clientConfig.staff.map((s) => s.email).filter((e): e is string => Boolean(e));
+const staffPhones = clientConfig.staff.map((s) => s.whatsapp?.replace(/\D/g, "")).filter((p): p is string => Boolean(p));
+const staffAlerted = (list: Sent[]) =>
+  list.some((m) => (m.kind === "email" && staffEmails.some((e) => m.to.includes(e))) || (m.kind === "whatsapp_template" && staffPhones.includes(m.to)));
+
+// ---------------------------------------------------------------------------------------------
+// Scripted AI (stands in for Claude; keyword rules, free)
+// ---------------------------------------------------------------------------------------------
+const usage: ModelUsage = { model: "scripted-demo", inputTokens: 500, outputTokens: 80 };
+const lastCustomer = (t: TranscriptMessage[]) => [...t].reverse().find((m) => m.author === "customer")?.body ?? "";
+
+function scriptedClassification(text: string): Classification {
+  const t = text.toLowerCase();
+  const language = /[؀-ۿ]/.test(text) ? "ur" : /\b(kab|hai|kya|mera|mujhe|kitne|din)\b/.test(t) ? "roman_ur" : "en";
+  const base: Classification = {
+    language, intent: "policy_question", flags: [], orderSpecific: false, orderReference: null,
+    summaryForStaff: `Customer wrote: ${text.slice(0, 80)}`, customerWants: "An answer.",
+  };
+  if (/refund|money back|paise wapas/.test(t)) return { ...base, intent: "refund_or_money", flags: ["money_request"] };
+  if (/worst|scam|fraud|useless|bakwas/.test(t)) return { ...base, intent: "complaint", flags: ["angry_or_threatening"] };
+  const ref = /order\s*#?\s*(\d{4})/.exec(t);
+  if (ref) return { ...base, intent: "order_status", orderSpecific: true, orderReference: `#${ref[1]}` };
+  return base;
+}
+const classifier: Classifier = {
+  classify: async ({ transcript }) => ({ classification: scriptedClassification(lastCustomer(transcript)), usage }),
+};
+const answerer: Answerer = {
+  answer: async (input: AnswerInput) => {
+    const last = lastCustomer(input.transcript).toLowerCase();
+    const delivery = input.articles.find((a) => a.title === "Delivery");
+    const returns = input.articles.find((a) => a.title === "Returns");
+    if (input.order) {
+      const s = input.order.shipments[0];
+      const reply = `Your order ${input.order.reference} is ${input.order.fulfillmentStatus}. It went with ${s?.carrier ?? "our courier"}, tracking ${s?.trackingNumber ?? "n/a"}: ${s?.trackingUrl ?? ""}`;
+      return { usage, draft: { canAnswer: true, confidence: "high", citations: [], reply } };
+    }
+    if (delivery && /deliver|lahore|karachi|din|kitne/.test(last)) {
+      const reply = input.language === "roman_ur"
+        ? "Lahore aur Karachi mein delivery 2 se 3 working din leti hai."
+        : "Delivery in Lahore and Karachi takes 2 to 3 working days; other cities 3 to 5.";
+      return { usage, draft: { canAnswer: true, confidence: "high", reply, citations: [{ articleId: delivery.id, quote: "Delivery in Lahore and Karachi takes 2 to 3 working days." }] } };
+    }
+    if (returns && /return|exchange/.test(last)) {
+      const quote = "You can return an unused item within 7 days of delivery.";
+      return { usage, draft: { canAnswer: true, confidence: "high", reply: quote, citations: [{ articleId: returns.id, quote }] } };
+    }
+    return { usage, draft: { canAnswer: false, confidence: "low", citations: [], reply: "" } };
+  },
+};
+
+// ---------------------------------------------------------------------------------------------
+// Run
+// ---------------------------------------------------------------------------------------------
+// Imported here, after LOCAL_PG_PORT is set above (the module reads it when it loads).
+const { startLocalPostgres } = await import("../tests/local-postgres.ts");
+console.log(`Demo of "${clientConfig.businessName}": starting a throwaway local Postgres...`);
+const pgServer = await startLocalPostgres();
+process.env.DATABASE_URL = pgServer.url;
+await applyMigrations(pgServer.url);
+const db = getPool();
+
+const queue: string[] = [];
+const app = createServer({ enqueue: async (id) => void queue.push(id) });
+// What the handle-message task does in production, with the scripted AI.
+const handle = async (id: string) => handleInboundMessage(db, id, { pipeline: { classifier, answerer, orders: await loadOrderLookup(db) } });
+async function drain(): Promise<HandleResult[]> {
+  const results: HandleResult[] = [];
+  for (let id = queue.shift(); id; id = queue.shift()) results.push(await handle(id));
+  return results;
+}
+const outcomeOf = (r: HandleResult | undefined): Outcome | null => (r && r.status === "processed" ? r.outcome : null);
+const reasonOf = (r: HandleResult | undefined) => {
+  const o = outcomeOf(r);
+  return o?.decision === "escalate" ? o.reason : null;
+};
+function describe(r: HandleResult | undefined): string {
+  const o = outcomeOf(r);
+  if (!o) return r ? `skipped (${r.status === "skipped" ? r.reason : ""})` : "nothing processed";
+  if (o.decision === "escalate") return `HANDED TO STAFF — reason: ${o.reason}`;
+  if (o.decision === "draft") return "DRAFT for staff (shadow mode)";
+  return `AUTO-REPLY (${o.confidence})`;
+}
+
+// Settings page session.
+let cookie = "";
+let csrf = "";
+async function adminGet(path: string): Promise<{ res: Response; html: string }> {
+  const res = await app.request(path, { headers: { cookie } });
+  const html = await res.text();
+  const m = /name="_csrf" value="([^"]+)"/.exec(html);
+  if (m?.[1]) csrf = m[1];
+  return { res, html };
+}
+async function adminPost(path: string, fields: Record<string, string | string[]>): Promise<Response> {
+  const form = new URLSearchParams({ _csrf: csrf });
+  for (const [k, v] of Object.entries(fields)) for (const x of Array.isArray(v) ? v : [v]) form.append(k, x);
+  return app.request(path, { method: "POST", headers: { cookie, "content-type": "application/x-www-form-urlencoded" }, body: form.toString() });
+}
+const location = (res: Response) => decodeURIComponent(res.headers.get("location") ?? "");
+
+// Channels.
+let emailSeq = 0;
+async function email(from: string, name: string, subject: string, text: string, opts: { token?: string; repeat?: boolean } = {}) {
+  if (!opts.repeat) emailSeq += 1;
+  const payload = {
+    MessageID: `pm-${emailSeq}`, From: from, FromFull: { Email: from, Name: name },
+    To: SUPPORT_ADDRESS, ToFull: [{ Email: SUPPORT_ADDRESS, Name: "" }], Subject: subject, TextBody: text,
+    Headers: [{ Name: "Message-ID", Value: `<gmail-${emailSeq}@mail.gmail.com>` }],
+  };
+  return app.request(`/webhooks/email/${opts.token ?? PM_TOKEN}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) });
+}
+let waSeq = 0;
+async function whatsapp(from: string, name: string, message: Record<string, unknown>, opts: { forged?: boolean } = {}) {
+  waSeq += 1;
+  const body = JSON.stringify({
+    object: "whatsapp_business_account",
+    entry: [{ id: "WABA123", changes: [{ field: "messages", value: {
+      messaging_product: "whatsapp", metadata: { phone_number_id: "PNID123" }, contacts: [{ wa_id: from, profile: { name } }],
+      messages: [{ id: `wamid.in.${waSeq}`, from, timestamp: String(Math.floor(Date.now() / 1000)), ...message }],
+    } }] }],
+  });
+  const signature = opts.forged ? "sha256=00" : "sha256=" + createHmac("sha256", APP_SECRET).update(body).digest("hex");
+  return app.request("/webhooks/whatsapp", { method: "POST", headers: { "content-type": "application/json", "x-hub-signature-256": signature }, body });
+}
+const text = (from: string, name: string, body: string) => whatsapp(from, name, { type: "text", text: { body } });
+
+const AYESHA = "ayesha.customer@gmail.com";
+const BILAL = "923001234567";
+const SANA = "923217654321";
+const HINA = "923001112222";
+
+try {
+  let mark = 0;
+  let r: HandleResult[] = [];
+  let out: Sent[] = [];
+
+  // ===========================================================================================
+  section("0. Setup on the settings page");
+  step("Log in");
+  const badLogin = await app.request("/login", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: "password=wrong" });
+  check("wrong password refused", badLogin.status === 401);
+  const login = await app.request("/login", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: `password=${PASSWORD}` });
+  cookie = (login.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+  check("right password logs in", login.status === 302 && cookie.length > 0);
+
+  step("Policies: two imported drafts, approved on the Policies page");
+  const draft = async (title: string, body: string): Promise<string> =>
+    (await db.query<{ id: string }>("insert into articles (title, body, status) values ($1,$2,'draft') returning id", [title, body])).rows[0]!.id;
+  const delivery = await draft("Delivery", "We deliver all over Pakistan. Delivery in Lahore and Karachi takes 2 to 3 working days. Other cities take 3 to 5 working days. Delivery is free on orders over Rs 3000.");
+  const returns = await draft("Returns", "You can return an unused item within 7 days of delivery. Refunds are handled by our team.");
+  await adminGet("/");
+  for (const id of [delivery, returns]) await adminPost(`/policies/${id}/approve`, {});
+  check("both approved", (await db.query<{ n: number }>("select count(*)::int n from articles where status = 'approved'")).rows[0]!.n === 2);
+
+  step("Settings: shadow mode, every module on; a welcome menu");
+  const ALL = ["orders", "email", "cod", "broadcasts", "carts", "welcome_menu", "weekly_report"];
+  await adminGet("/settings");
+  check("saved", location(await adminPost("/settings", { mode: "shadow", modules: ALL })).includes("saved"));
+  await setSetting(db, "welcome_menu", {
+    enabled: true, keywords: ["menu"], intro: `Welcome to ${clientConfig.businessName}! Reply with a number:`,
+    options: [{ label: "Delivery times", action: "article", articleId: delivery }, { label: "Talk to a person", action: "handoff" }],
+  });
+
+  // ===========================================================================================
+  section(`1. EMAIL — a customer writes from Gmail to ${SUPPORT_ADDRESS}`);
+  step("Forged request (wrong webhook token)");
+  check("refused (403)", (await email("x@gmail.com", "X", "hi", "hi", { token: "wrong" })).status === 403);
+
+  step('Shadow mode: "Do you deliver to Lahore? How many days?"');
+  mark = sent.length;
+  check("webhook answers 200 once stored", (await email(AYESHA, "Ayesha", "Delivery to Lahore", "Do you deliver to Lahore? How many days?")).status === 200);
+  r = await drain();
+  console.log(`   result: ${describe(r[0])}`);
+  out = showSent(mark);
+  check("nothing sent to the customer; staff get the draft", outcomeOf(r[0])?.decision === "draft" && !out.some((m) => m.to === AYESHA) && staffAlerted(out));
+
+  step("The owner switches to autopilot");
+  await adminGet("/settings");
+  await adminPost("/settings", { mode: "autopilot", modules: ALL });
+  check("mode is autopilot", (await db.query<{ value: unknown }>("select value from settings where key = 'mode'")).rows[0]?.value === "autopilot");
+
+  step("Same question, now answered automatically");
+  mark = sent.length;
+  await email(AYESHA, "Ayesha", "Re: Delivery to Lahore", "Do you deliver to Lahore? How many days?");
+  r = await drain();
+  console.log(`   result: ${describe(r[0])}`);
+  out = showSent(mark);
+  const reply = out.find((m) => m.to === AYESHA);
+  const answered = outcomeOf(r[0]);
+  check("reply emailed to the customer", Boolean(reply));
+  check("reply threads under the customer's email", JSON.stringify(reply?.raw ?? {}).includes("gmail-"));
+  check("reply cites the approved Delivery policy", answered?.decision === "auto_reply" && answered.citations.some((c) => c.articleId === delivery));
+
+  step("The same email delivered twice (a Postmark retry)");
+  await email(AYESHA, "Ayesha", "Re: Delivery to Lahore", "Do you deliver to Lahore? How many days?", { repeat: true });
+  check("stored and answered once", (await drain()).length === 0);
+
+  step('"Where is my order #1001?" from the email on the order');
+  mark = sent.length;
+  await email(AYESHA, "Ayesha", "My order", "Hi, where is my order #1001?");
+  r = await drain();
+  console.log(`   result: ${describe(r[0])}`);
+  out = showSent(mark);
+  check("verified customer gets live Shopify tracking", out.some((m) => m.to === AYESHA && m.summary.includes("TCS-55821")));
+
+  step("The same question from a different email");
+  mark = sent.length;
+  await email("someone.else@gmail.com", "Stranger", "Order", "where is my order #1001?");
+  r = await drain();
+  console.log(`   result: ${describe(r[0])}`);
+  out = showSent(mark);
+  check("no order details; handed to staff", reasonOf(r[0]) === "identity_unverified" && !out.some((m) => m.summary.includes("TCS-55821")));
+
+  step('"I want a refund for order #1001"');
+  mark = sent.length;
+  await email(AYESHA, "Ayesha", "Refund", "I want a refund for order #1001");
+  r = await drain();
+  console.log(`   result: ${describe(r[0])}`);
+  out = showSent(mark);
+  check("money always goes to a person", reasonOf(r[0]) === "money_request");
+  check("staff alerted", staffAlerted(out));
+
+  step('A question no approved policy covers: "Do you sell wholesale?"');
+  mark = sent.length;
+  await email(AYESHA, "Ayesha", "Wholesale", "Do you sell wholesale?");
+  r = await drain();
+  console.log(`   result: ${describe(r[0])}`);
+  showSent(mark);
+  check("no guessing; handed to staff", outcomeOf(r[0])?.decision === "escalate");
+
+  // ===========================================================================================
+  section("2. WHATSAPP — customers message the shop's number");
+  step("Meta's verification handshake");
+  const verify = await app.request("/webhooks/whatsapp?hub.mode=subscribe&hub.verify_token=verify-demo&hub.challenge=777");
+  check("echoes the challenge", verify.status === 200 && (await verify.text()) === "777");
+  check("wrong verify token refused", (await app.request("/webhooks/whatsapp?hub.mode=subscribe&hub.verify_token=nope&hub.challenge=1")).status === 403);
+
+  step("Forged message (bad signature)");
+  check("refused (403)", (await whatsapp(BILAL, "Bilal", { type: "text", text: { body: "hi" } }, { forged: true })).status === 403);
+
+  step('"menu", then "1"');
+  mark = sent.length;
+  await text(BILAL, "Bilal", "menu");
+  await drain();
+  await text(BILAL, "Bilal", "1");
+  await drain();
+  out = showSent(mark);
+  check("menu shown", out.some((m) => m.to === BILAL && m.summary.includes("Delivery times")));
+  check("option 1 answers with the approved article", out.some((m) => m.to === BILAL && m.summary.includes("2 to 3 working days")));
+
+  step('Roman Urdu: "Karachi mein delivery kitne din mein hoti hai?"');
+  mark = sent.length;
+  await text(BILAL, "Bilal", "Karachi mein delivery kitne din mein hoti hai?");
+  r = await drain();
+  console.log(`   result: ${describe(r[0])}`);
+  out = showSent(mark);
+  check("answered in Roman Urdu", out.some((m) => m.to === BILAL && m.summary.includes("working din")));
+
+  step("A photo");
+  mark = sent.length;
+  await whatsapp(BILAL, "Bilal", { type: "image", image: { id: "media-1", mime_type: "image/jpeg" } });
+  r = await drain();
+  console.log(`   result: ${describe(r[0])}`);
+  out = showSent(mark);
+  check("handed to staff; customer told someone will look", reasonOf(r[0]) === "unreadable_message" && out.some((m) => m.to === BILAL));
+
+  step('Angry: "This is the worst service, total scam"');
+  mark = sent.length;
+  await text(SANA, "Sana", "This is the worst service, total scam");
+  r = await drain();
+  console.log(`   result: ${describe(r[0])}`);
+  showSent(mark);
+  check("handed to a person", reasonOf(r[0]) === "angry_or_threatening");
+
+  step('"STOP" from Sana, "JOIN" from Bilal and Hina');
+  mark = sent.length;
+  await text(SANA, "Sana", "STOP");
+  await text(BILAL, "Bilal", "JOIN");
+  await text(HINA, "Hina", "JOIN");
+  await drain();
+  showSent(mark);
+  const consent = Object.fromEntries((await db.query<{ phone: string; consent: string }>("select phone, consent from contacts")).rows.map((x) => [x.phone, x.consent]));
+  check("Sana opted out; Bilal and Hina opted in", consent[SANA] === "opted_out" && consent[BILAL] === "opted_in" && consent[HINA] === "opted_in", JSON.stringify(consent));
+
+  // ===========================================================================================
+  section("3. COD confirmation (Shopify orders -> WhatsApp buttons)");
+  const order = (n: string, gateway: string, first: string, phone: string, title: string, amount: string) => ({
+    id: `gid://shopify/Order/${n}`, name: `#${n}`, createdAt: new Date().toISOString(), cancelledAt: null, paymentGatewayNames: [gateway],
+    email: null, phone: null, customer: null, shippingAddress: { firstName: first, lastName: "", phone }, billingAddress: null,
+    totalPriceSet: { shopMoney: { amount, currencyCode: "PKR" } }, lineItems: { nodes: [{ title, quantity: 1 }] },
+  });
+  codOrders = [
+    order("2001", "Cash on Delivery (COD)", "Bilal", "0300 1234567", "Kurta", "4500.00"),
+    order("2002", "cod", "Sana", "+92 321 7654321", "Dupatta", "2200.00"),
+    order("2003", "shopify_payments", "Paid", "03335555555", "Scarf", "999.00"),
+  ];
+  step("Order sync runs");
+  mark = sent.length;
+  const cod = await recordJobRun(db, "sync-orders", () => syncCodOrders(db));
+  console.log(`   result: ${JSON.stringify(cod)}`);
+  out = showSent(mark);
+  check("the 2 COD orders get the confirmation; the prepaid one does not", cod.sent === 2 && out.filter((m) => m.summary.includes("maton_cod_confirm")).length === 2);
+  check("running again sends nothing new", (await syncCodOrders(db)).sent === 0);
+
+  const ids = Object.fromEntries((await db.query<{ order_number: string; id: string }>("select order_number, id from store_orders")).rows.map((x) => [x.order_number, x.id]));
+  const tap = (from: string, name: string, orderNo: string, action: string, label: string) =>
+    whatsapp(from, name, { type: "button", button: { text: label, payload: `cod:${ids[orderNo]}:${action}` } });
+  step("Bilal taps Confirm on #2001");
+  mark = sent.length;
+  await tap(BILAL, "Bilal", "#2001", "confirm", "Confirm order");
+  console.log(`   result: ${describe((await drain())[0])}`);
+  showSent(mark);
+  step("Sana taps Cancel on #2002");
+  mark = sent.length;
+  await tap(SANA, "Sana", "#2002", "cancel", "Cancel order");
+  console.log(`   result: ${describe((await drain())[0])}`);
+  showSent(mark);
+  step("Bilal taps Confirm on Sana's #2002 (not his order)");
+  await tap(BILAL, "Bilal", "#2002", "confirm", "Confirm order");
+  console.log(`   result: ${describe((await drain())[0])}`);
+  const statuses = Object.fromEntries((await db.query<{ order_number: string; cod_status: string }>("select order_number, cod_status from store_orders")).rows.map((x) => [x.order_number, x.cod_status]));
+  console.log(`   order statuses: ${JSON.stringify(statuses)}`);
+  check("#2001 confirmed; #2002 cancel requested (Bilal's tap ignored); #2003 not COD",
+    statuses["#2001"] === "confirmed" && statuses["#2002"] === "cancel_requested" && statuses["#2003"] === "not_cod");
+
+  // ===========================================================================================
+  section("4. Abandoned-cart reminders");
+  await adminGet("/orders");
+  check("cart settings saved on the Orders page", location(await adminPost("/orders/carts", { delayHours: "1", templateName: "cart_reminder", templateLanguage: "en", variables: "{name}\r\n{link}" })).includes("Saved"));
+  check("a system template is refused", location(await adminPost("/orders/carts", { delayHours: "1", templateName: "maton_cod_confirm" })).includes("approved"));
+  // As if carts were switched on 3 hours ago, so 2-hour-old checkouts count.
+  const cartSettings = (await db.query<{ value: Record<string, unknown> }>("select value from settings where key = 'carts'")).rows[0]!.value;
+  await setSetting(db, "carts", { ...cartSettings, activeFrom: iso(3 * 3_600_000) });
+  const cart = (id: string, first: string, phone: string, completed = false) => ({
+    id: `gid://shopify/AbandonedCheckout/${id}`, createdAt: iso(2 * 3_600_000), completedAt: completed ? iso(3_600_000) : null,
+    abandonedCheckoutUrl: `https://demo-shop.example/checkouts/${id}`, customer: { firstName: first, lastName: "", phone },
+    shippingAddress: null, billingAddress: null, totalPriceSet: { shopMoney: { amount: "3100.00", currencyCode: "PKR" } }, lineItems: { nodes: [{ title: "Shawl", quantity: 1 }] },
+  });
+  // Hina: opted in, no order -> reminded. Zara: never opted in -> skipped.
+  // Bilal: ordered (#2001) after abandoning -> recovered. Omar: completed the checkout -> recovered.
+  checkouts = [cart("c1", "Hina", `+${HINA}`), cart("c2", "Zara", "+923451111111"), cart("c3", "Bilal", `+${BILAL}`), cart("c4", "Omar", "+923009998888", true)];
+  step("Cart sync runs");
+  mark = sent.length;
+  const carts = await recordJobRun(db, "sync-carts", () => syncCarts(db));
+  console.log(`   result: ${JSON.stringify(carts)}`);
+  out = showSent(mark);
+  const cartStatus = Object.fromEntries(
+    (await db.query<{ customer_name: string; status: string }>("select customer_name, status from abandoned_carts")).rows.map((x) => [x.customer_name, x.status]),
+  );
+  console.log(`   cart statuses: ${JSON.stringify(cartStatus)}`);
+  check("only opted-in Hina reminded, with her cart link", carts.reminded === 1 && out.length === 1 && out[0]?.to === HINA && out[0].summary.includes("checkouts/c1"));
+  check("Zara skipped; Bilal and Omar recovered", cartStatus["Zara"] === "skipped" && cartStatus["Bilal"] === "recovered" && cartStatus["Omar"] === "recovered");
+  check("running again reminds nobody", (await syncCarts(db)).reminded === 0);
+
+  // ===========================================================================================
+  section("5. Broadcasts (Broadcasts page)");
+  await adminGet("/broadcasts");
+  console.log(`   import: ${location(await adminPost("/broadcasts/import", { contacts: `923005550000,Asad\r\n${SANA},Sana` }))}`);
+  mark = sent.length;
+  console.log(`   send: ${location(await adminPost("/broadcasts/send", { template: "spring_sale", language: "en" }))}`);
+  out = showSent(mark);
+  check("sent to the opted-in only, never to Sana who said STOP", out.length === 3 && !out.some((m) => m.to === SANA));
+
+  // ===========================================================================================
+  section("6. Self-healing sweep");
+  const conv = await ensureConversation(db, { channel: "whatsapp", customerName: "Lost", customerHandle: "923004444444" });
+  const lost = async (body: string, minutesAgo: number, id: string) => {
+    const { messageId } = await insertInboundMessage(db, { conversationId: conv, channel: "whatsapp", body, providerMessageId: id });
+    await db.query(`update messages set created_at = now() - interval '${minutesAgo} minutes' where id = $1`, [messageId]);
+  };
+  await lost("Do you deliver to Lahore?", 5, "wamid.lost1");
+  await lost("Hello??", 45, "wamid.lost2");
+  mark = sent.length;
+  const sweep = await recordJobRun(db, "sweep", () => runSweep(db, { handle }));
+  console.log(`   result: ${JSON.stringify(sweep)}`);
+  out = showSent(mark);
+  check("5-minute-old message answered; 45-minute-old one handed to staff", sweep.retried === 1 && sweep.handedOff === 1);
+  check("staff told it was missed, not that something broke", out.some((m) => m.summary.includes("not answered in time")) && !out.some((m) => m.summary.includes("Something went wrong")));
+
+  // ===========================================================================================
+  section("7. Owner alerts (replies that could not be delivered)");
+  whatsappFails = true;
+  for (let i = 0; i < 3; i++) {
+    await text(`92300777000${i}`, "Test", "Do you deliver to Lahore?");
+    await drain();
+  }
+  whatsappFails = false;
+  const failedSends = (await db.query<{ n: number }>("select count(*)::int n from messages where delivery_status = 'failed'")).rows[0]!.n;
+  check("3 failed sends recorded and flagged for a person", failedSends >= 3, `failed=${failedSends}`);
+  mark = sent.length;
+  const alerts = await recordJobRun(db, "owner-alerts", () => runOwnerAlerts(db, (m) => sendTextEmail(m)));
+  console.log(`   result: ${JSON.stringify(alerts)}`);
+  out = showSent(mark);
+  check("operator emailed", out.some((m) => m.to.includes("operator@demo-ops.example")));
+  check("not emailed again the same day", (await runOwnerAlerts(db, (m) => sendTextEmail(m))).sent === 0);
+
+  // ===========================================================================================
+  section("8. /health");
+  const health = await app.request("/health");
+  const healthBody = (await health.json()) as { ok?: boolean };
+  console.log(`   ${health.status} ${JSON.stringify(healthBody)}`);
+  check("healthy", health.status === 200 && healthBody.ok === true);
+
+  // ===========================================================================================
+  section("9. Weekly report");
+  mark = sent.length;
+  const report = await recordJobRun(db, "weekly-report", () => sendWeeklyReport(db));
+  console.log(`   result: ${JSON.stringify(report)}`);
+  showSent(mark);
+  check("emailed to staff", report.sent === true || staffEmails.length === 0);
+
+  // ===========================================================================================
+  section("10. Settings pages");
+  for (const path of ["/", "/settings", "/orders", "/broadcasts", "/activity"]) {
+    const { res } = await adminGet(path);
+    check(`${path} loads`, res.status === 200);
+  }
+  const ordersPage = (await adminGet("/orders")).html;
+  check("Orders page lists #2001 and #2002", ordersPage.includes("#2001") && ordersPage.includes("#2002"));
+  check("pages need a login", (await app.request("/orders")).status === 302);
+} catch (error) {
+  console.error("\nThe demo stopped with an error:", error);
+  failed.push(`error: ${(error as Error).message}`);
+} finally {
+  const decisions = (await db.query<{ n: number }>("select count(*)::int n from decisions")).rows[0]?.n ?? 0;
+  console.log(`\nAudit log: ${decisions} decisions. Messages that would have been sent: ${sent.length}.`);
+  console.log(`\nRESULT: ${passed} passed, ${failed.length} failed`);
+  for (const f of failed) console.log(`  FAIL: ${f}`);
+  await closePool();
+  await pgServer.stop();
+}
+process.exit(failed.length ? 1 : 0);

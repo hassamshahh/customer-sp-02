@@ -3,6 +3,9 @@ import type { ActivityRow } from "../db/repo.ts";
 import type { BusinessHours } from "../core/business-hours.ts";
 import type { Consent } from "../db/contacts.ts";
 import { MODULES, type ModuleName } from "../config/client.ts";
+import type { CartSettings, CodSettings } from "../db/settings.ts";
+import type { CartRow, OrderRow } from "../db/orders.ts";
+import type { JobRun } from "../db/job-runs.ts";
 
 // Server-rendered HTML for the settings page. Deliberately tiny and dependency-free: one small
 // stylesheet, no client JS. Every value that came from a person is escaped.
@@ -43,7 +46,7 @@ details summary { cursor:pointer; color:var(--red); font-size:13px; margin-top:8
 `;
 
 const NAV = `<nav style="display:flex;gap:14px;margin-bottom:16px;font-size:14px">
-<a href="/">Policies</a><a href="/settings">Settings</a><a href="/broadcasts">Broadcasts</a><a href="/activity">Activity</a></nav>`;
+<a href="/">Policies</a><a href="/settings">Settings</a><a href="/orders">Orders</a><a href="/broadcasts">Broadcasts</a><a href="/activity">Activity</a></nav>`;
 
 export function page(businessName: string, inner: string, nav = true): string {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -180,4 +183,86 @@ export function activityView(rows: ActivityRow[]): string {
     })
     .join("");
   return `<p style="color:#666">Most recent ${rows.length} decisions. The customer's own message is not shown here.</p>${items}`;
+}
+
+const COD_STATUS: Record<string, string> = {
+  awaiting: "Waiting for the customer",
+  confirmed: "Confirmed by the customer",
+  cancel_requested: "Customer asked to cancel — handle in your store",
+  no_reply: "No reply",
+  not_sent: "Not sent",
+  not_cod: "Not cash on delivery",
+};
+
+const CART_STATUS: Record<string, string> = {
+  waiting: "Waiting",
+  reminded: "Reminded",
+  recovered: "Became an order",
+  skipped: "Skipped",
+};
+
+function when(d: Date): string {
+  return new Date(d).toISOString().replace("T", " ").slice(0, 16);
+}
+
+export function ordersView(
+  data: {
+    codOn: boolean;
+    cartsOn: boolean;
+    cod: CodSettings;
+    carts: CartSettings;
+    orders: OrderRow[];
+    cartRows: CartRow[];
+    jobs: JobRun[];
+  },
+  csrf: string,
+  msg: string | null,
+): string {
+  const csrfField = `<input type="hidden" name="_csrf" value="${esc(csrf)}">`;
+  const notice = msg ? `<div class="msg">${esc(msg)}</div>` : "";
+  const job = (name: string) => data.jobs.find((j) => j.name === name);
+  const status = (name: string, on: boolean) => {
+    if (!on) return `<p style="color:#999;font-size:13px">Switched off. Turn it on under Settings → Features.</p>`;
+    const j = job(name);
+    if (!j?.last_finished_at) return `<p style="color:#999;font-size:13px">On. It has not run yet.</p>`;
+    const problem = j.last_error ? `<p class="msg" style="background:#fce8e6;color:#c5221f">${esc(j.last_error)}</p>` : "";
+    return `<p style="color:#999;font-size:13px">On. Last checked ${when(j.last_finished_at)} UTC.</p>${problem}`;
+  };
+
+  const orderItems = data.orders.length
+    ? data.orders
+        .map(
+          (o) =>
+            `<div class="card" style="padding:10px 14px"><div class="row"><div><strong>${esc(o.order_number)}</strong> · ${esc(o.customer_name ?? "")} · ${esc(o.items_summary)}<br><span style="font-size:13px">${esc(COD_STATUS[o.cod_status] ?? o.cod_status)}${o.cod_detail ? ` — ${esc(o.cod_detail)}` : ""}</span></div><span style="font-size:12px;color:#999">${when(o.placed_at)}</span></div></div>`,
+        )
+        .join("")
+    : `<p style="color:#666">No cash-on-delivery orders yet.</p>`;
+
+  const cartItems = data.cartRows.length
+    ? data.cartRows
+        .map(
+          (c) =>
+            `<div class="card" style="padding:10px 14px"><div class="row"><div>${esc(c.customer_name ?? "Someone")} · ${esc(c.items_summary)}<br><span style="font-size:13px">${esc(CART_STATUS[c.status] ?? c.status)}${c.detail ? ` — ${esc(c.detail)}` : ""}</span></div><span style="font-size:12px;color:#999">${when(c.abandoned_at)}</span></div></div>`,
+        )
+        .join("")
+    : `<p style="color:#666">No abandoned carts yet.</p>`;
+
+  return `${notice}<div class="card"><h2>Cash-on-delivery confirmation</h2>${status("sync-orders", data.codOn)}
+<p style="font-size:13px;color:#666">New COD orders get a WhatsApp message with Confirm / Cancel / Talk to us buttons. A cancel request comes to you; nothing is ever cancelled automatically.</p>
+<form method="post" action="/orders/cod">${csrfField}
+<label>Reminder after (hours; 0 = no reminder)</label><input type="text" name="reminderHours" value="${data.cod.reminderHours}">
+<label>Give up after (hours)</label><input type="text" name="giveUpHours" value="${data.cod.giveUpHours}">
+<label>How your store names cash on delivery (comma-separated)</label><input type="text" name="gateways" value="${esc(data.cod.gateways.join(", "))}">
+<p><button class="primary" type="submit">Save</button></p></form></div>
+${orderItems}
+<div class="card" style="margin-top:20px"><h2>Abandoned-cart reminders (Shopify)</h2>${status("sync-carts", data.cartsOn)}
+<p style="font-size:13px;color:#666">One WhatsApp reminder with the link back to the cart, only to customers on your opted-in list.</p>
+<form method="post" action="/orders/carts">${csrfField}
+<label>Remind after (hours)</label><input type="text" name="delayHours" value="${data.carts.delayHours}">
+<label>Approved marketing template name</label><input type="text" name="templateName" value="${esc(data.carts.templateName ?? "")}" placeholder="cart_reminder">
+<label>Template language</label><input type="text" name="templateLanguage" value="${esc(data.carts.templateLanguage)}">
+<label>One value per placeholder, one per line. {name}, {link} and {total} are filled per cart.</label>
+<textarea name="variables" placeholder="{name}&#10;{link}">${esc(data.carts.variables.join("\n"))}</textarea>
+<p><button class="primary" type="submit">Save</button></p></form></div>
+${cartItems}`;
 }

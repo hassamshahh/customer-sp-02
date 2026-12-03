@@ -109,3 +109,33 @@ describe("processInboundMessage", () => {
     expect(second.messageId).toBe(first.messageId);
   });
 });
+
+describe("unreadable messages", () => {
+  it("hand a photo straight to a person, with no model call (no AI on what we can't read)", async () => {
+    await db.query("insert into settings (key, value) values ('mode', '\"autopilot\"')");
+    const conversationId = await ensureConversation(db, { channel: "whatsapp", customerName: "C", customerHandle: "923001234567" });
+    const { messageId } = await insertInboundMessage(db, {
+      conversationId,
+      channel: "whatsapp",
+      body: "[The customer sent a photo. Open WhatsApp to see it.]",
+      providerMessageId: "wamid.photo",
+      humanReason: "unreadable_message",
+    });
+    const explode = {
+      async classify(): Promise<never> {
+        throw new Error("the model must not run");
+      },
+    };
+    const result = await processInboundMessage(db, messageId, {
+      classifier: explode,
+      answerer: fakeAnswerer({ canAnswer: false, reply: "", citations: [], confidence: "low" }),
+      orders: null,
+    });
+    if (result.status !== "processed") throw new Error("not processed");
+    expect(result.outcome).toMatchObject({ decision: "escalate", reason: "unreadable_message" });
+    // Autopilot tells the customer someone will look (fixed text, never model-written).
+    if (result.outcome.decision === "escalate") expect(result.outcome.holdingText).toBeTruthy();
+    const { rows } = await db.query("select status from conversations where id = $1", [conversationId]);
+    expect(rows[0].status).toBe("needs_human");
+  });
+});

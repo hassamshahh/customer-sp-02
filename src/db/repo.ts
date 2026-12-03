@@ -59,7 +59,16 @@ export async function ensureConversation(
 // a duplicate returns the first message's id and duplicate: true, and is not processed again.
 export async function insertInboundMessage(
   db: pg.Pool,
-  input: { conversationId: string; channel: Channel; body: string; providerMessageId?: string | null },
+  input: {
+    conversationId: string;
+    channel: Channel;
+    body: string;
+    providerMessageId?: string | null;
+    buttonPayload?: string | null;
+    humanReason?: "unreadable_message" | null;
+    subject?: string | null;
+    rfcMessageId?: string | null;
+  },
 ): Promise<{ messageId: string; duplicate: boolean }> {
   if (input.providerMessageId) {
     const existing = await db.query<{ id: string }>("select id from messages where provider_message_id = $1", [
@@ -68,10 +77,19 @@ export async function insertInboundMessage(
     if (existing.rows[0]) return { messageId: existing.rows[0].id, duplicate: true };
   }
   const { rows } = await db.query<{ id: string }>(
-    "insert into messages (conversation_id, channel, direction, author, body, provider_message_id)" +
-      " values ($1, $2, 'inbound', 'customer', $3, $4)" +
+    "insert into messages (conversation_id, channel, direction, author, body, provider_message_id, button_payload," +
+      " human_reason, subject, rfc_message_id) values ($1, $2, 'inbound', 'customer', $3, $4, $5, $6, $7, $8)" +
       " on conflict (provider_message_id) where provider_message_id is not null do nothing returning id",
-    [input.conversationId, input.channel, input.body, input.providerMessageId ?? null],
+    [
+      input.conversationId,
+      input.channel,
+      input.body,
+      input.providerMessageId ?? null,
+      input.buttonPayload ?? null,
+      input.humanReason ?? null,
+      input.subject ?? null,
+      input.rfcMessageId ?? null,
+    ],
   );
   if (rows[0]) {
     await db.query("update conversations set last_message_at = now() where id = $1", [input.conversationId]);
@@ -90,11 +108,13 @@ export type MessageRow = {
   direction: string;
   created_at: Date;
   channel: Channel;
+  button_payload: string | null;
+  human_reason: "unreadable_message" | null;
 };
 
 export async function getMessage(db: Queryable, id: string): Promise<MessageRow | null> {
   const { rows } = await db.query<MessageRow>(
-    "select id, conversation_id, direction, created_at, channel from messages where id = $1",
+    "select id, conversation_id, direction, created_at, channel, button_payload, human_reason from messages where id = $1",
     [id],
   );
   return rows[0] ?? null;
@@ -228,18 +248,6 @@ export async function recentActivity(db: Queryable, limit = 50): Promise<Activit
   return rows;
 }
 
-// Outbound messages still waiting to be handed to a provider (real channels only).
-export async function pendingOutbound(
-  db: Queryable,
-  conversationId: string,
-): Promise<{ id: string; channel: Channel; body: string }[]> {
-  const { rows } = await db.query<{ id: string; channel: Channel; body: string }>(
-    "select id, channel, body from messages where conversation_id = $1 and direction = 'outbound' and delivery_status = 'pending' order by created_at",
-    [conversationId],
-  );
-  return rows;
-}
-
 // Coexistence: a staff member replied from the WhatsApp Business app. Pause the bot on that
 // conversation and record the staff message in the thread (and audit). Idempotent on the echo's
 // provider id. Returns whether a conversation was found and paused.
@@ -267,10 +275,28 @@ export async function recordStaffEcho(
   return { paused: true };
 }
 
-export async function markDelivered(db: Queryable, messageId: string): Promise<void> {
-  await db.query("update messages set delivery_status = 'delivered' where id = $1", [messageId]);
+// A business-started template message (COD confirmation, cart reminder), recorded in the customer's
+// WhatsApp thread so staff see what was sent, and so the conversation exists when the customer
+// taps a button. Stored already delivered: Meta accepted it before this is called.
+export async function recordTemplateMessage(
+  db: pg.Pool,
+  input: { phone: string; customerName: string | null; body: string; providerMessageId: string },
+): Promise<string> {
+  const conversationId = await ensureConversation(db, {
+    channel: "whatsapp",
+    customerName: (input.customerName ?? "").trim() || input.phone,
+    customerHandle: input.phone,
+  });
+  await db.query(
+    "insert into messages (conversation_id, channel, direction, author, body, provider_message_id, delivery_status)" +
+      " values ($1, 'whatsapp', 'outbound', 'ai', $2, $3, 'delivered')" +
+      " on conflict (provider_message_id) where provider_message_id is not null do nothing",
+    [conversationId, input.body.slice(0, 20000), input.providerMessageId],
+  );
+  return conversationId;
 }
 
-export async function markFailed(db: Queryable, messageId: string): Promise<void> {
-  await db.query("update messages set delivery_status = 'failed' where id = $1", [messageId]);
+// Fill a template body's {{n}} with its values, for the copy kept in the thread.
+export function renderTemplate(body: string, values: string[]): string {
+  return body.replace(/\{\{(\d+)\}\}/g, (_, n: string) => values[Number(n) - 1] ?? "");
 }

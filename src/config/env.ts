@@ -19,6 +19,15 @@ const EnvSchema = z.object({
   SHOPIFY_SHOP_DOMAIN: nonEmpty.optional(),
   SHOPIFY_ACCESS_TOKEN: nonEmpty.optional(),
 
+  // WooCommerce (read-only REST key, used for COD confirmation)
+  WOOCOMMERCE_SITE_URL: nonEmpty.optional(),
+  WOOCOMMERCE_CONSUMER_KEY: nonEmpty.optional(),
+  WOOCOMMERCE_CONSUMER_SECRET: nonEmpty.optional(),
+
+  // Trigger.dev (background jobs). The webhook app needs the secret key to queue a message.
+  TRIGGER_SECRET_KEY: nonEmpty.optional(),
+  TRIGGER_PROJECT_REF: nonEmpty.optional(),
+
   // WhatsApp (Meta Cloud API)
   WHATSAPP_PHONE_NUMBER_ID: nonEmpty.optional(),
   WHATSAPP_ACCESS_TOKEN: nonEmpty.optional(),

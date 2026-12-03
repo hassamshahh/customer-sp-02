@@ -42,6 +42,7 @@ const NEXT_STEP: Record<EscalationReason, string> = {
   ungrounded_answer: "Check any suggestion carefully; it couldn't be matched to an approved article.",
   money_commitment_in_reply: "Decide on the money request yourself; the AI's draft must not be sent as written.",
   customer_asked_for_person: "Reply to the customer yourself; they asked for a person.",
+  missed_message: "Reply to the customer yourself; they have been waiting over 30 minutes. If this happens often, check the Trigger.dev runs.",
   system_error: "Reply to the customer yourself. The error has been logged.",
 };
 

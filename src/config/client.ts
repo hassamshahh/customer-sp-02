@@ -22,6 +22,9 @@ export const ClientConfigSchema = z.object({
   // Reply in the customer's language; this lists the ones this business supports.
   languages: z.array(z.enum(LANGUAGES)).min(1),
   timezone: z.string().trim().min(1), // IANA, e.g. "Asia/Karachi"
+  // Stores often keep local numbers ("0300 1234567"); this country code (digits, no "+") makes them
+  // WhatsApp numbers for COD confirmations and cart reminders.
+  phoneCountryCode: z.string().trim().regex(/^[0-9]{1,4}$/).default("92"),
 
   // Who gets the handoff alert when a conversation needs a person.
   staff: z.array(StaffContact).min(1),

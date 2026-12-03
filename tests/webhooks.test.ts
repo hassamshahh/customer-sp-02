@@ -113,4 +113,46 @@ describe("webhook app", () => {
     const { rows } = await db.query("select channel, body from messages where provider_message_id = 'mid-1'");
     expect(rows[0].channel).toBe("email");
   });
+
+  function signedPost(a: ReturnType<typeof app>, message: Record<string, unknown>) {
+    const payload = whatsappPayload("unused", "unused");
+    payload.entry[0]!.changes[0]!.value.messages = [message as never];
+    const body = JSON.stringify(payload);
+    const headers = { "x-hub-signature-256": expectedSignature(body, "app-secret"), "content-type": "application/json" };
+    return a.request("/webhooks/whatsapp", { method: "POST", headers, body });
+  }
+
+  it("queues a photo too, flagged so the job hands it to a person without any AI", async () => {
+    const a = app();
+    const res = await signedPost(a, { id: "wamid.img", from: "923001234567", timestamp: "1", type: "image", image: { id: "media-1" } });
+    expect(res.status).toBe(200);
+    expect(enqueued).toHaveLength(1);
+    const { rows } = await db.query("select body, human_reason from messages where provider_message_id = 'wamid.img'");
+    expect(rows[0]).toMatchObject({ human_reason: "unreadable_message" });
+    expect(rows[0].body).toContain("photo");
+  });
+
+  it("keeps a tapped button's hidden payload on the message", async () => {
+    const a = app();
+    const payload = "cod:3f2b6c1e-8a4d-4f7b-9c2e-1a2b3c4d5e6f:confirm";
+    await signedPost(a, { id: "wamid.btn", from: "923001234567", timestamp: "1", type: "button", button: { text: "Confirm order", payload } });
+    const { rows } = await db.query("select body, button_payload, human_reason from messages where provider_message_id = 'wamid.btn'");
+    expect(rows[0]).toMatchObject({ body: "Confirm order", button_payload: payload, human_reason: null });
+  });
+
+  it("keeps an email's subject and Message-ID so the reply threads", async () => {
+    const a = app();
+    const payload = {
+      MessageID: "mid-2",
+      From: "customer@example.com",
+      FromFull: { Email: "customer@example.com", Name: "Cust" },
+      To: "support@shop.example",
+      Subject: "Delivery to Lahore",
+      TextBody: "Do you deliver to Lahore?",
+      Headers: [{ Name: "Message-ID", Value: "<abc123@mail.example.com>" }],
+    };
+    await a.request("/webhooks/email/pm-token", { method: "POST", body: JSON.stringify(payload), headers: { "content-type": "application/json" } });
+    const { rows } = await db.query("select subject, rfc_message_id from messages where provider_message_id = 'mid-2'");
+    expect(rows[0]).toEqual({ subject: "Delivery to Lahore", rfc_message_id: "abc123@mail.example.com" });
+  });
 });

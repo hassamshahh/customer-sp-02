@@ -8,7 +8,10 @@ export function testPool(): pg.Pool {
 
 // Empty every data table between tests.
 export async function reset(db: pg.Pool): Promise<void> {
-  await db.query("truncate decisions, messages, conversations, articles, settings, contacts restart identity cascade");
+  await db.query(
+    "truncate decisions, messages, conversations, articles, settings, contacts, store_orders, abandoned_carts," +
+      " job_runs, owner_alerts restart identity cascade",
+  );
 }
 
 export async function addApprovedArticle(db: pg.Pool, title: string, body: string): Promise<string> {

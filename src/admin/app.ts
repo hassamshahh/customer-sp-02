@@ -4,13 +4,25 @@ import { getCookie, setCookie } from "hono/cookie";
 import { csrfOk, issueSession, readSession, verifyPassword, type Session } from "./auth.ts";
 import { listArticles, getArticle, setStatus, updateArticle, type Article } from "../db/articles.ts";
 import { importFromText, importFromUrl } from "../knowledge/import.ts";
-import { getBusinessHours, getEnabledModules, getMode, setSetting } from "../db/settings.ts";
+import {
+  codSettingsProblem,
+  getBusinessHours,
+  getCartSettings,
+  getCodSettings,
+  getEnabledModules,
+  getMode,
+  setSetting,
+  stampModuleActivation,
+} from "../db/settings.ts";
+import { recentCarts, recentCodOrders } from "../db/orders.ts";
+import { jobRuns } from "../db/job-runs.ts";
+import { isSystemTemplate } from "../config/notifications.ts";
 import { businessHoursProblem, type BusinessHours } from "../core/business-hours.ts";
 import { MODULES, type ModuleName } from "../config/client.ts";
 import { consentCounts, importOptIn } from "../db/contacts.ts";
 import { recentActivity } from "../db/repo.ts";
 import { sendBroadcast } from "../outreach/broadcast.ts";
-import { settingsView, broadcastsView, activityView } from "./views.ts";
+import { settingsView, broadcastsView, activityView, ordersView } from "./views.ts";
 import type { KnowledgeStructurer } from "../core/types.ts";
 import { page, esc, articlesView, loginView } from "./views.ts";
 
@@ -154,8 +166,11 @@ export function createAdminApp(deps: AdminDeps): Hono {
     const selected = (Array.isArray(rawModules) ? rawModules : rawModules ? [rawModules] : []).filter(
       (m): m is ModuleName => typeof m === "string" && (MODULES as readonly string[]).includes(m),
     );
+    const before = await getEnabledModules(db);
     await setSetting(db, "mode", mode);
     await setSetting(db, "modules", selected);
+    // Switching COD or carts on only ever acts on orders and checkouts from now on.
+    await stampModuleActivation(db, before, selected);
 
     const tz = str("tz");
     if (tz) {
@@ -209,6 +224,79 @@ export function createAdminApp(deps: AdminDeps): Hono {
       });
     const r = await importOptIn(db, rows);
     return c.redirect(`/broadcasts?msg=${encodeURIComponent(`Imported ${r.added}; skipped ${r.skippedOptedOut} who opted out.`)}`);
+  });
+
+  app.get("/orders", async (c) => {
+    const session = guard(c);
+    if (session instanceof Response) return session;
+    const [modules, cod, carts, orders, cartRows, jobs] = await Promise.all([
+      getEnabledModules(db),
+      getCodSettings(db),
+      getCartSettings(db),
+      recentCodOrders(db),
+      recentCarts(db),
+      jobRuns(db),
+    ]);
+    return c.html(
+      page(
+        config.businessName,
+        ordersView(
+          { codOn: modules.includes("cod"), cartsOn: modules.includes("carts"), cod, carts, orders, cartRows, jobs },
+          session.csrf,
+          c.req.query("msg") ?? null,
+        ),
+      ),
+    );
+  });
+
+  const intField = (form: Record<string, unknown>, k: string): number => {
+    const v = typeof form[k] === "string" ? (form[k] as string).trim() : "";
+    return /^\d{1,3}$/.test(v) ? Number(v) : NaN;
+  };
+
+  app.post("/orders/cod", async (c) => {
+    const checked = await requireCsrf(c);
+    if (checked instanceof Response) return checked;
+    const { form } = checked;
+    const current = await getCodSettings(db);
+    const next = {
+      ...current,
+      reminderHours: intField(form, "reminderHours"),
+      giveUpHours: intField(form, "giveUpHours"),
+      gateways: (typeof form.gateways === "string" ? form.gateways : "")
+        .split(",")
+        .map((g) => g.trim())
+        .filter(Boolean),
+    };
+    const problem = codSettingsProblem(next) ?? (next.gateways.length ? null : "Name at least one payment method.");
+    if (problem) return c.redirect(`/orders?msg=${encodeURIComponent(problem)}`);
+    await setSetting(db, "cod", next);
+    return c.redirect("/orders?msg=Saved.");
+  });
+
+  app.post("/orders/carts", async (c) => {
+    const checked = await requireCsrf(c);
+    if (checked instanceof Response) return checked;
+    const { form } = checked;
+    const current = await getCartSettings(db);
+    const str = (k: string) => (typeof form[k] === "string" ? (form[k] as string).trim() : "");
+    const delayHours = intField(form, "delayHours");
+    const templateName = str("templateName") || null;
+    if (!(delayHours >= 1 && delayHours <= 48)) return c.redirect(`/orders?msg=${encodeURIComponent("Remind after 1 to 48 hours.")}`);
+    if (templateName && (!/^[a-z0-9_]{1,512}$/.test(templateName) || isSystemTemplate(templateName))) {
+      return c.redirect(`/orders?msg=${encodeURIComponent("Give the name of one of your own approved marketing templates.")}`);
+    }
+    await setSetting(db, "carts", {
+      ...current,
+      delayHours,
+      templateName,
+      templateLanguage: str("templateLanguage") || "en",
+      variables: str("variables")
+        .split(/\r?\n/)
+        .map((v) => v.trim())
+        .filter(Boolean),
+    });
+    return c.redirect("/orders?msg=Saved.");
   });
 
   app.get("/activity", async (c) => {

@@ -24,6 +24,9 @@ import { getBusinessHours, getEnabledModules, getMenuSettings, getMode } from ".
 import { setConsent } from "../db/contacts.ts";
 import { consentKeyword, consentReply } from "../outreach/consent.ts";
 import type { TranscriptMessage } from "../core/types.ts";
+import { buildHandoffSummary } from "../core/escalation.ts";
+import { holdingReply } from "../core/templates.ts";
+import { codTapOutcome } from "../orders/cod-tap.ts";
 
 function lastCustomerText(history: TranscriptMessage[]): string {
   return [...history].reverse().find((m) => m.author === "customer")?.body ?? "";
@@ -62,6 +65,41 @@ export async function processInboundMessage(
   ]);
   const opening = afterHours(hours, now);
   const latest = lastCustomerText(history);
+
+  const record = async (outcome: Outcome): Promise<ProcessResult> => {
+    const recorded = await recordOutcome(db, messageId, outcome);
+    return { status: "processed", conversationId: message.conversation_id, outcome, recorded };
+  };
+
+  // Something we cannot read (a photo, a voice note): a person handles it, no model runs. The
+  // customer is told someone will look, in autopilot (a fixed message, never model-written).
+  if (message.human_reason === "unreadable_message") {
+    return record({
+      mode,
+      classification: null,
+      keywordFlags: [],
+      usage: [],
+      decision: "escalate",
+      reason: "unreadable_message",
+      detail: null,
+      summary: buildHandoffSummary({ reason: "unreadable_message", classification: null, transcript: history, relatedArticles: [] }),
+      suggestion: null,
+      holdingText: mode === "autopilot" ? holdingReply("other", opening) : null,
+      error: null,
+    });
+  }
+
+  // A tap on a COD confirmation button is answered by fixed rules, not the AI (see cod-tap).
+  if (modules.includes("cod") && message.channel === "whatsapp" && message.button_payload) {
+    const tap = await codTapOutcome(db, {
+      buttonPayload: message.button_payload,
+      senderHandle: conversation?.customer_handle ?? null,
+      mode,
+      transcript: history,
+      now,
+    });
+    if (tap) return record(tap);
+  }
 
   // STOP / JOIN for marketing is handled before everything else, in both modes, and confirmed
   // once: ignoring a STOP is the fastest way to get a WhatsApp number restricted. Only when the

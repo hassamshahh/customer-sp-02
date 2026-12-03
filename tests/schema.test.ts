@@ -18,7 +18,18 @@ async function tableNames(): Promise<string[]> {
 
 describe("schema", () => {
   it("creates the core tables", async () => {
-    expect(await tableNames()).toEqual(["articles", "contacts", "conversations", "decisions", "messages", "settings"]);
+    expect(await tableNames()).toEqual([
+      "abandoned_carts",
+      "articles",
+      "contacts",
+      "conversations",
+      "decisions",
+      "job_runs",
+      "messages",
+      "owner_alerts",
+      "settings",
+      "store_orders",
+    ]);
   });
 
   it("has no workspace_id column anywhere (single-tenant)", async () => {

@@ -13,9 +13,11 @@ kept intact (see `CLAUDE.md`).
 1. Copy this repo. Edit `client/config.ts` (business name, languages, staff, handoff, modules).
 2. Create the client's accounts: Postgres (Supabase/Neon), Trigger.dev, Vercel, Anthropic; plus
    WhatsApp and/or email as needed. Put the secrets in `.env`.
-3. `npm install && npm run db:migrate && npm run setup`.
+3. `npm install && npm run setup -- --check`, then `npm run setup` (migrates, creates the
+   WhatsApp templates, prints the webhook addresses).
 4. `npm run kb:import <url|pdf|file>` to draft their policies; approve them on the settings page.
-5. Deploy to Vercel + Trigger.dev, point the WhatsApp and email webhooks at it.
+5. Deploy: Vercel serves `src/server.ts`; `npx trigger.dev deploy` ships the jobs and schedules.
+   Point the WhatsApp and email webhooks at it, and an uptime monitor at `/health`.
 6. Run in **shadow mode** first (AI suggests, staff send); switch to autopilot once it looks right.
 
 ## Develop
@@ -23,6 +25,7 @@ kept intact (see `CLAUDE.md`).
 ```bash
 npm run typecheck
 npm test        # embedded PostgreSQL; never touches a real database
+npm run demo    # this client end to end (email, WhatsApp, every module) with fake services; free
 ```
 
 Node 24+. See `CLAUDE.md` for architecture, invariants and the build status.

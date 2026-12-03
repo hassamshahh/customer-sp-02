@@ -23,6 +23,7 @@ export type EscalationReason =
   | "ungrounded_answer"
   | "money_commitment_in_reply"
   | "customer_asked_for_person"
+  | "missed_message"
   | "system_error";
 
 export const ESCALATION_LABEL: Record<EscalationReason, string> = {
@@ -45,6 +46,7 @@ export const ESCALATION_LABEL: Record<EscalationReason, string> = {
   ungrounded_answer: "The AI's answer couldn't be verified against approved articles",
   money_commitment_in_reply: "The AI's draft promised a refund, cancellation or discount",
   customer_asked_for_person: "The customer chose \"talk to a person\" from your menu",
+  missed_message: "This message was not answered in time, so the AI did not reply",
   system_error: "Something went wrong while processing this message",
 };
 
@@ -169,6 +171,8 @@ export function shouldSuggest(reason: EscalationReason): boolean {
     // Handed over before any model runs: there is nothing a model could read or answer.
     reason !== "unreadable_message" &&
     reason !== "message_flood" &&
+    // Found late by the sweep: a person replies; no model is run for it.
+    reason !== "missed_message" &&
     reason !== "customer_asked_for_person"
   );
 }
