@@ -11,8 +11,8 @@ export const clientConfig = loadClientConfig({
   timezone: "Asia/Karachi",
   phoneCountryCode: "92",
   staff: [
-    { name: "Owner", whatsapp: "+920000000000", email: "owner@example.com" },
+    { name: "Hassam", whatsapp: "+923130778862", email: "hassamalisyed35@gmail.com" },
   ],
   handoff: "alert",
-  modules: ["orders", "email"],
+  modules: [],
 });
