@@ -6,8 +6,10 @@ import { OWNER_ALERT_TEMPLATE } from "../config/notifications.ts";
 import { sendWhatsAppTemplate } from "../channels/whatsapp/template-send.ts";
 import { shorten } from "./team.ts";
 
-// Owner alerts: tell the person who runs this deployment (OPERATOR_ALERT_EMAIL by email and/or
-// OPERATOR_ALERT_WHATSAPP by WhatsApp template) when something needs fixing, once a day per condition. Staff handoff alerts are separate (notify-staff.ts):
+// Owner alerts: tell whoever looks after this deployment when something needs fixing, once a day per
+// condition. That is OPERATOR_ALERT_EMAIL / OPERATOR_ALERT_WHATSAPP when set and able to send (someone
+// maintaining it for the client), and otherwise the client's own staff from client/config.ts, so a
+// deployment handed over with no operator still tells someone. Staff handoff alerts are separate (notify-staff.ts):
 // these are about the system, not about a customer.
 
 export const ALERT_THRESHOLDS = {
@@ -172,6 +174,23 @@ export function operatorWhatsApps(): string[] {
     .filter((s) => s.length >= 8 && s.length <= 15);
 }
 
+type Staff = readonly { email?: string; whatsapp?: string }[];
+
+// Who owner alerts go to: the operator's working channels, or else the client's staff.
+export function ownerRecipients(
+  staff: Staff = clientConfig.staff,
+  canEmail: boolean = emailConfigured(),
+): { emails: string[]; phones: string[]; to: "operator" | "staff" } {
+  const emails = canEmail ? operatorEmails() : [];
+  const phones = operatorWhatsApps();
+  if (emails.length || phones.length) return { emails, phones, to: "operator" };
+  return {
+    emails: canEmail ? staff.map((s) => s.email?.trim() ?? "").filter((s) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s)) : [],
+    phones: staff.map((s) => (s.whatsapp ?? "").replace(/[^\d]/g, "")).filter((s) => s.length >= 8 && s.length <= 15),
+    to: "staff",
+  };
+}
+
 export type OwnerAlertsResult = { raised: number; sent: number; skipped?: string };
 
 type SendEmail = (m: { to: string[]; subject: string; body: string }) => Promise<{ ok: true } | { ok: false; error: string }>;
@@ -184,10 +203,11 @@ export async function runOwnerAlerts(
   sendEmail: SendEmail = (m) => sendTextEmail(m),
   now: Date = new Date(),
   sendTemplate: SendTemplate = (s) => sendWhatsAppTemplate(s),
+  staff: Staff = clientConfig.staff,
 ): Promise<OwnerAlertsResult> {
   const alerts = decideAlerts(await loadConditions(db), clientConfig.businessName, now);
-  const emails = operatorEmails();
-  const phones = operatorWhatsApps();
+  const { emails, phones } = ownerRecipients(staff);
+  const unsentEmail = !emailConfigured() && operatorEmails().length > 0;
   let raised = 0;
   let sent = 0;
   for (const alert of alerts) {
@@ -202,11 +222,11 @@ export async function runOwnerAlerts(
 
     let delivered = false;
     const errors: string[] = [];
-    if (emails.length && emailConfigured()) {
+    if (emails.length) {
       const r = await sendEmail({ to: emails, subject: alert.subject, body: `${alert.detail}\n\n— ${clientConfig.businessName} support automation` });
       if (r.ok) delivered = true;
       else errors.push(`email: ${r.error}`);
-    } else if (emails.length) {
+    } else if (unsentEmail) {
       errors.push("email sending is not configured");
     }
     for (const to of phones) {
@@ -222,7 +242,9 @@ export async function runOwnerAlerts(
         errors.push(`whatsapp ${to}: ${(error as Error).message}`);
       }
     }
-    if (!emails.length && !phones.length) errors.push("OPERATOR_ALERT_EMAIL and OPERATOR_ALERT_WHATSAPP are not set");
+    if (!emails.length && !phones.length) {
+      errors.push("nobody to alert: no staff WhatsApp number (or staff email with email sending) in client/config.ts, and no OPERATOR_ALERT_* set");
+    }
 
     // Sent if anyone got it; the errors of a channel that failed are kept either way.
     const error = errors.length ? errors.join("; ").slice(0, 1000) : null;

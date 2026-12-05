@@ -24,9 +24,8 @@ export const COD_TEMPLATE = {
   buttons: ["Confirm order", "Cancel order", "Talk to us"],
 } as const;
 
-// Owner (operator) alert, for the person who runs the deployment: values = business name, what
-// needs attention. Only created when OPERATOR_ALERT_WHATSAPP is set. Owner alerts otherwise go by
-// email only, which a WhatsApp-only client may not have set up.
+// Owner alert, when the system itself needs attention (sent to OPERATOR_ALERT_WHATSAPP, or to the
+// staff's numbers when no operator is set): values = business name, what needs attention.
 export const OWNER_ALERT_TEMPLATE = {
   name: "maton_owner_alert",
   language: "en",

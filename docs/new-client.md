@@ -55,9 +55,10 @@ Create each on the client's own account (or one you transfer to them at handover
 
 ## 4. Fill in `.env`
 
-Copy `.env.example` to `.env` and fill it in. Set `OPERATOR_ALERT_WHATSAPP` (your own WhatsApp
-number) and/or `OPERATOR_ALERT_EMAIL`: these are how *you* hear that something broke, and setup
-refuses to pass without one that works. Then run:
+Copy `.env.example` to `.env` and fill it in. Owner alerts (the system itself is broken: AI key
+missing, replies failing, a job stopped) go to the staff in `client/config.ts` by default. If you
+maintain the deployment for the client and want them yourself instead, set `OPERATOR_ALERT_WHATSAPP`
+and/or `OPERATOR_ALERT_EMAIL`. Setup fails if owner alerts could reach nobody. Then run:
 
 ```bash
 npm install
@@ -168,7 +169,8 @@ Switch to **autopilot** only once the drafts in shadow mode look right.
 
 ## What tells you something is wrong
 
-- **Owner alerts** (`OPERATOR_ALERT_WHATSAPP` and/or `OPERATOR_ALERT_EMAIL`): repeated AI
+- **Owner alerts** (to `OPERATOR_ALERT_WHATSAPP` / `OPERATOR_ALERT_EMAIL` if set, otherwise to the
+  client's staff): repeated AI
   failures, replies that could not be delivered, staff alerts that reached nobody, a scheduled job
   reporting a problem (refused Shopify token, template not approved), or unusually high AI usage.
   Each condition is sent at most once a day.

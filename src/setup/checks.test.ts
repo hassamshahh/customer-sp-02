@@ -75,12 +75,18 @@ describe("setup checks", () => {
 
   it("fails loudly when owner alerts could reach nobody", () => {
     const { OPERATOR_ALERT_EMAIL: _, ...noOperator } = base;
+    // Staff have only an email address and nothing can send email; no operator channel works.
+    expect(errors(noOperator, config()).join(" ")).toContain("reach nobody");
+    expect(errors(base, config()).join(" ")).toContain("reach nobody");
+  });
+
+  it("sends owner alerts to the client's staff when no operator is set", () => {
+    const { OPERATOR_ALERT_EMAIL: _, ...noOperator } = base;
+    const { OPERATOR_ALERT_WHATSAPP: __, ...waCreds } = whatsapp;
     const sender = { RESEND_API_KEY: "re", EMAIL_FROM_ADDRESS: "s@x.example" };
-    // Neither channel set.
-    expect(errors({ ...noOperator, ...sender }, config()).join(" ")).toContain("OPERATOR_ALERT_WHATSAPP");
-    // An operator email with nothing to send it (today's WhatsApp-only test client).
-    expect(errors(base, config()).join(" ")).toContain("email sending is not");
-    // Either working channel is enough.
+    expect(errors({ ...noOperator, ...sender }, config())).toEqual([]);
+    expect(errors({ ...noOperator, ...waCreds }, config({ staff: [{ name: "O", whatsapp: "+920000000000" }] }))).toEqual([]);
+    // An operator channel that works is used instead.
     expect(errors({ ...base, ...sender }, config())).toEqual([]);
     expect(errors({ ...noOperator, ...whatsapp }, config())).toEqual([]);
   });
@@ -88,7 +94,7 @@ describe("setup checks", () => {
   it("warns when the operator email cannot be sent but WhatsApp still reaches them", () => {
     const checks = envChecks({ ...base, ...whatsapp }, config());
     expect(checks.filter((c) => c.level === "error")).toEqual([]);
-    expect(checks.map((c) => c.message).join(" ")).toContain("owner alerts go by WhatsApp only");
+    expect(checks.map((c) => c.message).join(" ")).toContain("owner alerts go to OPERATOR_ALERT_WHATSAPP");
   });
 
   it("an owner WhatsApp number needs the WhatsApp credentials", () => {
@@ -98,10 +104,12 @@ describe("setup checks", () => {
 
   it("creates only the templates this deployment sends", () => {
     expect(templatesNeeded(config()).map((t) => t.name)).toEqual([]);
-    expect(templatesNeeded(config({ staff: [{ name: "O", whatsapp: "+920000000000" }], modules: ["cod"] })).map((t) => t.name)).toEqual([
-      "maton_team_alert",
-      "maton_cod_confirm",
-    ]);
+    // Staff with WhatsApp also get owner alerts there when no operator is set.
+    const waStaff = config({ staff: [{ name: "O", whatsapp: "+920000000000" }], modules: ["cod"] });
+    expect(templatesNeeded(waStaff).map((t) => t.name)).toEqual(["maton_team_alert", "maton_cod_confirm", "maton_owner_alert"]);
+    // ...but not when a working operator email takes them.
+    const opEmail = { OPERATOR_ALERT_EMAIL: "ops@x.example", RESEND_API_KEY: "re", EMAIL_FROM_ADDRESS: "s@x.example" };
+    expect(templatesNeeded(waStaff, opEmail).map((t) => t.name)).toEqual(["maton_team_alert", "maton_cod_confirm"]);
     expect(templatesNeeded(config(), { OPERATOR_ALERT_WHATSAPP: "923000000000" }).map((t) => t.name)).toEqual(["maton_owner_alert"]);
   });
 

@@ -70,21 +70,39 @@ export function envChecks(e: Env, c: ClientConfig): Check[] {
   if (c.modules.includes("weekly_report") && !sendsEmail) {
     out.push({ level: "error", message: "The weekly report is an email: set RESEND_API_KEY or POSTMARK_SERVER_TOKEN, and EMAIL_FROM_ADDRESS." });
   }
-  // Owner alerts are how anyone learns that something broke (a key missing, replies failing). With
-  // no working way to reach the operator they are stored and never sent, so this fails loudly.
-  const ownerByEmail = Boolean(e.OPERATOR_ALERT_EMAIL && sendsEmail);
-  const ownerByWhatsApp = Boolean(e.OPERATOR_ALERT_WHATSAPP);
-  if (!ownerByEmail && !ownerByWhatsApp) {
+  // Owner alerts are how anyone learns that something broke (a key missing, replies failing). They go
+  // to the operator (OPERATOR_ALERT_*) when that can send, else to the client's staff. With nobody
+  // reachable they are stored and never sent, so this fails loudly.
+  const owner = ownerAlertsGoTo(e, c);
+  if (owner === "nobody") {
     out.push({
       level: "error",
-      message: e.OPERATOR_ALERT_EMAIL
-        ? "Owner alerts can't reach you: OPERATOR_ALERT_EMAIL is set but email sending is not. Set OPERATOR_ALERT_WHATSAPP (your WhatsApp number), or set up email sending."
-        : "Owner alerts can't reach you, so nobody is told when something breaks: set OPERATOR_ALERT_WHATSAPP (your WhatsApp number) or OPERATOR_ALERT_EMAIL with email sending.",
+      message:
+        "Owner alerts (something broke) can reach nobody: give a staff member a WhatsApp number in client/config.ts, " +
+        "or set OPERATOR_ALERT_WHATSAPP, or OPERATOR_ALERT_EMAIL with email sending.",
     });
   } else if (e.OPERATOR_ALERT_EMAIL && !sendsEmail) {
-    out.push({ level: "warning", message: "OPERATOR_ALERT_EMAIL is set but email sending is not, so owner alerts go by WhatsApp only." });
+    out.push({
+      level: "warning",
+      message: `OPERATOR_ALERT_EMAIL is set but email sending is not, so owner alerts go to ${owner === "operator" ? "OPERATOR_ALERT_WHATSAPP" : "the client's staff"}.`,
+    });
   }
   return out;
+}
+
+// Who gets owner alerts: mirrors ownerRecipients() in alerts/owner.ts.
+export function ownerAlertsGoTo(e: Partial<Env>, c: ClientConfig): "operator" | "staff" | "nobody" {
+  const sendsEmail = Boolean((e.RESEND_API_KEY || e.POSTMARK_SERVER_TOKEN) && e.EMAIL_FROM_ADDRESS);
+  if (e.OPERATOR_ALERT_WHATSAPP || (e.OPERATOR_ALERT_EMAIL && sendsEmail)) return "operator";
+  if (c.staff.some((s) => s.whatsapp) || (sendsEmail && c.staff.some((s) => s.email))) return "staff";
+  return "nobody";
+}
+
+// Owner alerts go by WhatsApp to the operator's numbers, or to staff numbers when they are the
+// recipients.
+function ownerAlertsByWhatsApp(e: Partial<Env>, c: ClientConfig): boolean {
+  const to = ownerAlertsGoTo(e, c);
+  return to === "operator" ? Boolean(e.OPERATOR_ALERT_WHATSAPP) : to === "staff" && c.staff.some((s) => s.whatsapp);
 }
 
 // The WhatsApp templates this deployment sends, so setup creates exactly those.
@@ -92,7 +110,7 @@ export function templatesNeeded(c: ClientConfig, e: Partial<Env> = {}) {
   const list: (typeof WHATSAPP_ALERT_TEMPLATE | typeof COD_TEMPLATE | typeof OWNER_ALERT_TEMPLATE)[] = [];
   if (c.staff.some((s) => s.whatsapp)) list.push(WHATSAPP_ALERT_TEMPLATE);
   if (c.modules.includes("cod")) list.push(COD_TEMPLATE);
-  if (e.OPERATOR_ALERT_WHATSAPP) list.push(OWNER_ALERT_TEMPLATE);
+  if (ownerAlertsByWhatsApp(e, c)) list.push(OWNER_ALERT_TEMPLATE);
   return list;
 }
 

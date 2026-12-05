@@ -88,10 +88,29 @@ describe("runOwnerAlerts", () => {
 
   it("records why an alert reached nobody", async () => {
     await failSync();
-    const r = await runOwnerAlerts(db, async () => ({ ok: true }), NOW);
+    const r = await runOwnerAlerts(db, async () => ({ ok: true }), NOW, async () => undefined, []);
     expect(r).toEqual({ raised: 1, sent: 0 });
     const { rows } = await db.query("select sent_at, error from owner_alerts");
-    expect(rows[0]).toEqual({ sent_at: null, error: "OPERATOR_ALERT_EMAIL and OPERATOR_ALERT_WHATSAPP are not set" });
+    expect(rows[0]?.sent_at).toBeNull();
+    expect(rows[0]?.error).toContain("nobody to alert");
+  });
+
+  it("goes to the client's staff when no operator is set", async () => {
+    await failSync();
+    const templates: { to: string; name: string }[] = [];
+    const staff = [{ email: "owner@shop.example", whatsapp: "+92 300 7654321" }];
+    const r = await runOwnerAlerts(db, async () => ({ ok: true }), NOW, async (s) => void templates.push(s), staff);
+    expect(r).toEqual({ raised: 1, sent: 1 });
+    // Email is not set up in this test, so only the staff WhatsApp number is used.
+    expect(templates.map((t) => [t.to, t.name])).toEqual([["923007654321", "maton_owner_alert"]]);
+  });
+
+  it("does not send to staff when an operator channel works", async () => {
+    process.env.OPERATOR_ALERT_WHATSAPP = "923001234567";
+    await failSync();
+    const templates: { to: string }[] = [];
+    await runOwnerAlerts(db, async () => ({ ok: true }), NOW, async (s) => void templates.push(s), [{ whatsapp: "923007654321" }]);
+    expect(templates.map((t) => t.to)).toEqual(["923001234567"]);
   });
 
   it("sends by WhatsApp when email sending is not set up, and keeps the email's reason", async () => {
