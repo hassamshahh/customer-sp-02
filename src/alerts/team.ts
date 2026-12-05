@@ -39,8 +39,19 @@ export function buildStaffAlert(input: {
   outcome: Outcome;
   link: string;
 }): StaffAlert {
-  const reason = reasonLabel(input.outcome);
-  const summary = summaryOf(input.outcome);
+  return buildStaffAlertFor({
+    businessName: input.businessName,
+    reason: reasonLabel(input.outcome),
+    summary: summaryOf(input.outcome),
+    link: input.link,
+  });
+}
+
+// The same alert for a handoff that is not a pipeline decision (a reply that could not be
+// delivered). `summary` must never be the customer's own words.
+export function buildStaffAlertFor(input: { businessName: string; reason: string; summary: string | null; link: string }): StaffAlert {
+  const reason = input.reason;
+  const summary = input.summary ? shorten(input.summary) : null;
   const emailBody = [
     `A customer conversation for ${input.businessName} needs a person.`,
     "",

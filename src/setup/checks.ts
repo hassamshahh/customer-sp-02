@@ -1,18 +1,19 @@
 import type { ClientConfig } from "../config/client.ts";
 import type { Env } from "../config/env.ts";
-import { COD_TEMPLATE, WHATSAPP_ALERT_TEMPLATE } from "../config/notifications.ts";
+import { COD_TEMPLATE, OWNER_ALERT_TEMPLATE, WHATSAPP_ALERT_TEMPLATE } from "../config/notifications.ts";
 
 // What `npm run setup` checks before touching anything: which environment variables this client's
 // configuration needs, given the modules it is built with and how staff are alerted. Pure, so the
 // rules are tested; the script does the I/O.
 
-export type Check = { level: "error" | "warning"; message: string };
+// "ok" is used by the live preflight checks (preflight.ts) to say what they confirmed.
+export type Check = { level: "error" | "warning" | "ok"; message: string };
 
 const missing = (e: Env, keys: (keyof Env)[]) => keys.filter((k) => !e[k]);
 
 export function usesWhatsApp(e: Env, c: ClientConfig): boolean {
   return (
-    Boolean(e.WHATSAPP_PHONE_NUMBER_ID || e.WHATSAPP_ACCESS_TOKEN) ||
+    Boolean(e.WHATSAPP_PHONE_NUMBER_ID || e.WHATSAPP_ACCESS_TOKEN || e.OPERATOR_ALERT_WHATSAPP) ||
     c.modules.some((m) => m === "cod" || m === "carts" || m === "broadcasts") ||
     c.staff.some((s) => s.whatsapp)
   );
@@ -69,17 +70,29 @@ export function envChecks(e: Env, c: ClientConfig): Check[] {
   if (c.modules.includes("weekly_report") && !sendsEmail) {
     out.push({ level: "error", message: "The weekly report is an email: set RESEND_API_KEY or POSTMARK_SERVER_TOKEN, and EMAIL_FROM_ADDRESS." });
   }
-  if (!e.OPERATOR_ALERT_EMAIL) {
-    out.push({ level: "warning", message: "OPERATOR_ALERT_EMAIL is not set, so nobody is told when something breaks." });
+  // Owner alerts are how anyone learns that something broke (a key missing, replies failing). With
+  // no working way to reach the operator they are stored and never sent, so this fails loudly.
+  const ownerByEmail = Boolean(e.OPERATOR_ALERT_EMAIL && sendsEmail);
+  const ownerByWhatsApp = Boolean(e.OPERATOR_ALERT_WHATSAPP);
+  if (!ownerByEmail && !ownerByWhatsApp) {
+    out.push({
+      level: "error",
+      message: e.OPERATOR_ALERT_EMAIL
+        ? "Owner alerts can't reach you: OPERATOR_ALERT_EMAIL is set but email sending is not. Set OPERATOR_ALERT_WHATSAPP (your WhatsApp number), or set up email sending."
+        : "Owner alerts can't reach you, so nobody is told when something breaks: set OPERATOR_ALERT_WHATSAPP (your WhatsApp number) or OPERATOR_ALERT_EMAIL with email sending.",
+    });
+  } else if (e.OPERATOR_ALERT_EMAIL && !sendsEmail) {
+    out.push({ level: "warning", message: "OPERATOR_ALERT_EMAIL is set but email sending is not, so owner alerts go by WhatsApp only." });
   }
   return out;
 }
 
 // The WhatsApp templates this deployment sends, so setup creates exactly those.
-export function templatesNeeded(c: ClientConfig) {
-  const list: (typeof WHATSAPP_ALERT_TEMPLATE | typeof COD_TEMPLATE)[] = [];
+export function templatesNeeded(c: ClientConfig, e: Partial<Env> = {}) {
+  const list: (typeof WHATSAPP_ALERT_TEMPLATE | typeof COD_TEMPLATE | typeof OWNER_ALERT_TEMPLATE)[] = [];
   if (c.staff.some((s) => s.whatsapp)) list.push(WHATSAPP_ALERT_TEMPLATE);
   if (c.modules.includes("cod")) list.push(COD_TEMPLATE);
+  if (e.OPERATOR_ALERT_WHATSAPP) list.push(OWNER_ALERT_TEMPLATE);
   return list;
 }
 

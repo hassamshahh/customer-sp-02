@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 import type pg from "pg";
-import { ALERT_THRESHOLDS, decideAlerts, operatorEmails, runOwnerAlerts, type Conditions } from "../src/alerts/owner.ts";
+import { ALERT_THRESHOLDS, decideAlerts, loadConditions, operatorEmails, runOwnerAlerts, type Conditions } from "../src/alerts/owner.ts";
 import { templateReady } from "../src/channels/whatsapp/template-status.ts";
 import { reset, testPool } from "./helpers.ts";
 
@@ -13,11 +13,12 @@ beforeEach(async () => {
 });
 afterEach(() => {
   delete process.env.OPERATOR_ALERT_EMAIL;
+  delete process.env.OPERATOR_ALERT_WHATSAPP;
   delete process.env.RESEND_API_KEY;
   delete process.env.EMAIL_FROM_ADDRESS;
 });
 
-const quiet: Conditions = { pipelineFailures: 0, deliveryFailures: 0, jobProblems: [], tokensToday: 0, tokensDailyAverage: 0 };
+const quiet: Conditions = { pipelineFailures: 0, deliveryFailures: 0, staffAlertFailures: 0, jobProblems: [], tokensToday: 0, tokensDailyAverage: 0 };
 const NOW = new Date("2026-11-10T12:00:00Z");
 
 describe("decideAlerts", () => {
@@ -45,6 +46,22 @@ describe("decideAlerts", () => {
     expect(a!.detail).toContain("Shopify refused");
   });
 
+  it("alerts from the first staff alert that reached nobody", () => {
+    const [a] = decideAlerts({ ...quiet, staffAlertFailures: 1 }, "Shop", NOW);
+    expect(a).toMatchObject({ kind: "staff_alert_failures", dedupeKey: "2026-11-10" });
+    expect(a!.detail).toContain("may be waiting");
+  });
+
+  it("gives every alert a short headline for the WhatsApp template", () => {
+    const all = decideAlerts(
+      { pipelineFailures: 9, deliveryFailures: 9, staffAlertFailures: 9, jobProblems: [{ job: "sweep", error: "x" }], tokensToday: 900_000, tokensDailyAverage: 10_000 },
+      "Shop",
+      NOW,
+    );
+    expect(all).toHaveLength(5);
+    for (const a of all) expect(a.headline.length).toBeGreaterThan(0);
+  });
+
   it("flags a spend spike only from a meaningful base", () => {
     expect(decideAlerts({ ...quiet, tokensToday: 300_000, tokensDailyAverage: 50_000 }, "Shop", NOW)[0]?.kind).toBe("spend_spike");
     expect(decideAlerts({ ...quiet, tokensToday: 30_000, tokensDailyAverage: 1_000 }, "Shop", NOW)).toEqual([]);
@@ -69,12 +86,64 @@ describe("runOwnerAlerts", () => {
     expect(sent).toHaveLength(1);
   });
 
-  it("records why an alert was not emailed", async () => {
+  it("records why an alert reached nobody", async () => {
     await failSync();
     const r = await runOwnerAlerts(db, async () => ({ ok: true }), NOW);
     expect(r).toEqual({ raised: 1, sent: 0 });
     const { rows } = await db.query("select sent_at, error from owner_alerts");
-    expect(rows[0]).toEqual({ sent_at: null, error: "OPERATOR_ALERT_EMAIL is not set" });
+    expect(rows[0]).toEqual({ sent_at: null, error: "OPERATOR_ALERT_EMAIL and OPERATOR_ALERT_WHATSAPP are not set" });
+  });
+
+  it("sends by WhatsApp when email sending is not set up, and keeps the email's reason", async () => {
+    process.env.OPERATOR_ALERT_EMAIL = "ops@example.com";
+    process.env.OPERATOR_ALERT_WHATSAPP = "+92 300 1234567, junk";
+    await failSync();
+    const templates: { to: string; name: string; bodyParams: string[] }[] = [];
+    const r = await runOwnerAlerts(db, async () => ({ ok: true }), NOW, async (s) => void templates.push(s));
+    expect(r).toEqual({ raised: 1, sent: 1 });
+    expect(templates).toEqual([
+      { to: "923001234567", name: "maton_owner_alert", language: "en", bodyParams: ["Example Shop", "COD order confirmation reported a problem"] },
+    ]);
+    const { rows } = await db.query("select sent_at is not null as sent, error from owner_alerts");
+    expect(rows[0]).toEqual({ sent: true, error: "email sending is not configured" });
+  });
+
+  it("is not sent when the only channel fails, and says why", async () => {
+    process.env.OPERATOR_ALERT_WHATSAPP = "923001234567";
+    await failSync();
+    const r = await runOwnerAlerts(db, async () => ({ ok: true }), NOW, async () => {
+      throw new Error("template not approved");
+    });
+    expect(r).toEqual({ raised: 1, sent: 0 });
+    const { rows } = await db.query("select sent_at, error from owner_alerts");
+    expect(rows[0]).toEqual({ sent_at: null, error: "whatsapp 923001234567: template not approved" });
+  });
+
+  it("counts handoffs whose staff alert reached nobody", async () => {
+    const { rows: c } = await db.query<{ id: string }>(
+      "insert into conversations (channel, customer_name, customer_handle) values ('whatsapp', 'C', '923001112222') returning id",
+    );
+    const conversationId = c[0]!.id;
+    const decision = async (alert: object | null) => {
+      const { rows: m } = await db.query<{ id: string }>(
+        "insert into messages (conversation_id, channel, direction, author, body) values ($1, 'whatsapp', 'inbound', 'customer', 'x') returning id",
+        [conversationId],
+      );
+      await db.query(
+        "insert into decisions (conversation_id, message_id, mode, decision, escalation_reason, staff_alert) values ($1, $2, 'autopilot', 'escalate', 'money_request', $3)",
+        [conversationId, m[0]!.id, alert === null ? null : JSON.stringify(alert)],
+      );
+    };
+    await decision({ emails: 0, whatsapps: 0, errors: ["whatsapp: refused"] });
+    await decision({ emails: 0, whatsapps: 1, errors: [] });
+    await decision(null);
+    // A failed reply whose alert reached nobody counts once per conversation.
+    await db.query(
+      "insert into messages (conversation_id, channel, direction, author, body, delivery_status, failure_alerted_at, failure_alert)" +
+        " values ($1, 'whatsapp', 'outbound', 'ai', 'r', 'failed', now(), $2), ($1, 'whatsapp', 'outbound', 'ai', 'r2', 'failed', now(), $2)",
+      [conversationId, JSON.stringify({ emails: 0, whatsapps: 0, errors: ["x"] })],
+    );
+    expect((await loadConditions(db)).staffAlertFailures).toBe(2);
   });
 
   it("reads only well-formed operator addresses", () => {

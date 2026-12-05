@@ -50,6 +50,8 @@ const EnvSchema = z.object({
 
   // Owner (operator) alerts
   OPERATOR_ALERT_EMAIL: nonEmpty.optional(),
+  // WhatsApp number(s), comma-separated, for owner alerts (template maton_owner_alert).
+  OPERATOR_ALERT_WHATSAPP: nonEmpty.optional(),
 
   // The public URL of this deployment, used in staff-alert links to the settings page.
   SITE_URL: nonEmpty.optional(),

@@ -64,6 +64,41 @@ describe("admin app", () => {
     expect(res.status).toBe(401);
   });
 
+  it("refuses sign-in from an address after ten wrong passwords, even the right one, and not from others", async () => {
+    const a = app();
+    const attempt = (password: string, ip: string) =>
+      a.request("/login", {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded", "x-real-ip": ip },
+        body: new URLSearchParams({ password }),
+      });
+    for (let i = 0; i < 10; i++) expect((await attempt("wrong", "203.0.113.7")).status).toBe(401);
+    const blocked = await attempt("test-password-123", "203.0.113.7");
+    expect(blocked.status).toBe(429);
+    expect(await blocked.text()).toContain("Too many wrong passwords");
+    expect((await attempt("test-password-123", "198.51.100.1")).status).toBe(302);
+  });
+
+  it("refuses everyone after many failures spread over addresses", async () => {
+    await db.query("insert into login_failures (ip) select '10.0.0.' || g from generate_series(1, 100) g");
+    const res = await app().request("/login", {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded", "x-real-ip": "198.51.100.1" },
+      body: new URLSearchParams({ password: "test-password-123" }),
+    });
+    expect(res.status).toBe(429);
+  });
+
+  it("forgets failures once the window has passed", async () => {
+    await db.query("insert into login_failures (ip, at) select '203.0.113.7', now() - interval '16 minutes' from generate_series(1, 20)");
+    const res = await app().request("/login", {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded", "x-real-ip": "203.0.113.7" },
+      body: new URLSearchParams({ password: "test-password-123" }),
+    });
+    expect(res.status).toBe(302);
+  });
+
   it("lets a signed-in admin see the policies page", async () => {
     await addArticle("approved");
     const { a, cookie } = await login();

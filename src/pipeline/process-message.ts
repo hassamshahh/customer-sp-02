@@ -12,6 +12,7 @@ import { AnthropicAnswerer, AnthropicClassifier } from "../integrations/anthropi
 import {
   approvedArticles,
   decisionExists,
+  floodState,
   getConversation,
   getMenuShownAt,
   getMessage,
@@ -27,6 +28,8 @@ import type { TranscriptMessage } from "../core/types.ts";
 import { buildHandoffSummary } from "../core/escalation.ts";
 import { holdingReply } from "../core/templates.ts";
 import { codTapOutcome } from "../orders/cod-tap.ts";
+import { floodedWindow } from "../core/flood.ts";
+import { FLOOD_LIMITS } from "../config/limits.ts";
 
 function lastCustomerText(history: TranscriptMessage[]): string {
   return [...history].reverse().find((m) => m.author === "customer")?.body ?? "";
@@ -35,12 +38,32 @@ function lastCustomerText(history: TranscriptMessage[]): string {
 export function defaultDeps(): PipelineDeps {
   // orders is wired in by the orders module (phase 6); null here means every order-specific
   // question goes to a human rather than a guess (invariant 3).
-  return { classifier: new AnthropicClassifier(), answerer: new AnthropicAnswerer(), orders: null };
+  return { ...liveModels(), orders: null };
+}
+
+// The real model clients. Building one can fail before any message is read (ANTHROPIC_API_KEY
+// missing or empty in the job's environment). That must not crash the job: the message would sit
+// unhandled until the sweep gave up on it. Instead each call fails, decide() turns that into a
+// system_error escalation, and a person is told straight away (invariants 1 and 7).
+export function liveModels(): Pick<PipelineDeps, "classifier" | "answerer"> {
+  try {
+    return { classifier: new AnthropicClassifier(), answerer: new AnthropicAnswerer() };
+  } catch (error) {
+    return unavailableModels(error);
+  }
+}
+
+export function unavailableModels(error: unknown): Pick<PipelineDeps, "classifier" | "answerer"> {
+  const fail = async (): Promise<never> => {
+    throw error instanceof Error ? error : new Error(String(error));
+  };
+  return { classifier: { classify: fail }, answerer: { answer: fail } };
 }
 
 export type ProcessResult =
   | { status: "skipped"; reason: "already_decided" | "paused" | "not_inbound" }
-  | { status: "processed"; conversationId: string; outcome: Outcome; recorded: RecordResult };
+  // quiet: handed to a person without a new staff alert (a flood already alerted on this conversation).
+  | { status: "processed"; conversationId: string; outcome: Outcome; recorded: RecordResult; quiet?: boolean };
 
 export async function processInboundMessage(
   db: pg.Pool,
@@ -70,6 +93,29 @@ export async function processInboundMessage(
     const recorded = await recordOutcome(db, messageId, outcome);
     return { status: "processed", conversationId: message.conversation_id, outcome, recorded };
   };
+
+  // Messages arriving faster than a person types: an auto-responder or another bot. Answering would
+  // feed the loop (and every turn costs a model call), so a person decides, no model runs and nothing
+  // is sent. Staff are alerted on the first flooded message, not on every one after it.
+  const windows = FLOOD_LIMITS.windows;
+  const flood = await floodState(db, message.conversation_id, message.id, windows.map((w) => w.seconds), FLOOD_LIMITS.quietMinutes);
+  const flooded = floodedWindow(flood.counts, windows);
+  if (flooded) {
+    const result = await record({
+      mode,
+      classification: null,
+      keywordFlags: [],
+      usage: [],
+      decision: "escalate",
+      reason: "message_flood",
+      detail: `more than ${flooded.maxMessages} messages in ${flooded.seconds} seconds`,
+      summary: buildHandoffSummary({ reason: "message_flood", classification: null, transcript: history, relatedArticles: [] }),
+      suggestion: null,
+      holdingText: null,
+      error: null,
+    });
+    return result.status === "processed" && flood.recentlyAlerted ? { ...result, quiet: true } : result;
+  }
 
   // Something we cannot read (a photo, a voice note): a person handles it, no model runs. The
   // customer is told someone will look, in autopilot (a fixed message, never model-written).

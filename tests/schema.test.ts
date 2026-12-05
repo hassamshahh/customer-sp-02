@@ -25,6 +25,7 @@ describe("schema", () => {
       "conversations",
       "decisions",
       "job_runs",
+      "login_failures",
       "messages",
       "owner_alerts",
       "settings",

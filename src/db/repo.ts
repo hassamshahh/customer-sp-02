@@ -151,6 +151,28 @@ export async function decisionExists(db: Queryable, messageId: string): Promise<
   return rows.length > 0;
 }
 
+// For the flood guard: the customer's messages in this conversation in each window ending at `at`
+// (inclusive; read in SQL, since a JS Date drops the microseconds), and whether a flood was already handed off here within the last quietMinutes.
+export async function floodState(
+  db: Queryable,
+  conversationId: string,
+  messageId: string,
+  windowsSeconds: readonly number[],
+  quietMinutes: number,
+): Promise<{ counts: number[]; recentlyAlerted: boolean }> {
+  const { rows } = await db.query<{ counts: number[]; recent: boolean }>(
+    "with at as (select created_at as t from messages where id = $2)" +
+      " select array(select (select count(*)::int from messages m where m.conversation_id = $1 and m.direction = 'inbound'" +
+      "   and m.created_at <= (select t from at) and m.created_at > (select t from at) - make_interval(secs => w))" +
+      "   from unnest($3::int[]) with ordinality as t(w, i) order by i) as counts," +
+      " exists (select 1 from decisions d join messages dm on dm.id = d.message_id" +
+      "   where d.conversation_id = $1 and d.escalation_reason = 'message_flood'" +
+      "   and dm.id <> $2 and dm.created_at > (select t from at) - make_interval(mins => $4)) as recent",
+    [conversationId, messageId, windowsSeconds, quietMinutes],
+  );
+  return { counts: rows[0]?.counts ?? [], recentlyAlerted: Boolean(rows[0]?.recent) };
+}
+
 export type RecordResult = { decisionId: string; outboundMessageIds: string[] };
 
 // Mirrors the old record_pipeline_outcome: write the audit row and, for an auto-reply (or an
@@ -273,6 +295,26 @@ export async function recordStaffEcho(
     input.pauseUntil,
   ]);
   return { paused: true };
+}
+
+// WhatsApp reported (status webhook) that a message it had accepted could not be delivered: the
+// send succeeded, so dispatch marked it delivered, but the customer never got it. Mark it failed and
+// put the conversation in front of a person; failed-delivery.ts alerts staff. Idempotent: a message
+// already failed is left as it is. Returns how many messages changed (0 for an id we never sent).
+export async function markProviderDeliveryFailed(
+  db: pg.Pool,
+  input: { channel: Channel; providerMessageId: string; error: string },
+): Promise<number> {
+  const { rows } = await db.query<{ conversation_id: string }>(
+    "update messages set delivery_status = 'failed', delivery_error = $3, claimed_at = null" +
+      " where provider_message_id = $2 and channel = $1 and direction = 'outbound' and delivery_status <> 'failed'" +
+      " returning conversation_id",
+    [input.channel, input.providerMessageId, `${input.channel === "whatsapp" ? "WhatsApp" : "Provider"} reported it undelivered: ${input.error}`.slice(0, 1000)],
+  );
+  if (rows.length) {
+    await db.query("update conversations set status = 'needs_human' where id = any($1::uuid[])", [rows.map((r) => r.conversation_id)]);
+  }
+  return rows.length;
 }
 
 // A business-started template message (COD confirmation, cart reminder), recorded in the customer's

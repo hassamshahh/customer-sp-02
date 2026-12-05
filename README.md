@@ -28,4 +28,4 @@ npm test        # embedded PostgreSQL; never touches a real database
 npm run demo    # this client end to end (email, WhatsApp, every module) with fake services; free
 ```
 
-Node 24+. See `CLAUDE.md` for architecture, invariants and the build status.
+Node 24 (pinned: `engines` 24.x and `.nvmrc`; Vercel and Trigger.dev run 24). See `CLAUDE.md` for architecture, invariants and the build status.

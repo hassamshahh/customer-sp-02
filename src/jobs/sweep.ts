@@ -5,7 +5,8 @@ import type { Outcome } from "../core/pipeline.ts";
 import { getMode } from "../db/settings.ts";
 import { recordOutcome, transcript } from "../db/repo.ts";
 import { dispatchPendingOutbound, liveSenders, type Senders } from "../channels/dispatch.ts";
-import { notifyStaffOfHandoff, type NotifyDeps } from "../alerts/notify-staff.ts";
+import { alertRecord, notifyStaffOfHandoff, type NotifyDeps } from "../alerts/notify-staff.ts";
+import { alertFailedDeliveries } from "../alerts/failed-delivery.ts";
 import { handleInboundMessage } from "./handle-message.ts";
 
 // The self-healing sweep, run every few minutes. It finds work that fell through the cracks and
@@ -35,10 +36,34 @@ export type SweepDeps = {
   notify?: NotifyDeps | null;
 };
 
-export type SweepResult = { retried: number; handedOff: number; resent: number; failedStale: number; failedInterrupted: number };
+export type SweepResult = {
+  retried: number;
+  handedOff: number;
+  resent: number;
+  failedStale: number;
+  failedInterrupted: number;
+  // Failed replies whose conversations staff were alerted about (invariant 7).
+  failureAlerts: number;
+  // Messages that threw while being retried or handed off. Each is tried again next sweep.
+  errors: number;
+  // Set when something threw: recordJobRun keeps it in last_error, so owner alerts report it
+  // without the whole sweep failing (one bad message must not stop the rest of the work).
+  problem?: string;
+};
 
 export async function runSweep(db: pg.Pool, deps: SweepDeps = {}): Promise<SweepResult> {
-  const result: SweepResult = { retried: 0, handedOff: 0, resent: 0, failedStale: 0, failedInterrupted: 0 };
+  const result: SweepResult = { retried: 0, handedOff: 0, resent: 0, failedStale: 0, failedInterrupted: 0, failureAlerts: 0, errors: 0 };
+  const problems: string[] = [];
+  const attempt = async (what: string, fn: () => Promise<unknown>): Promise<boolean> => {
+    try {
+      await fn();
+      return true;
+    } catch (error) {
+      result.errors += 1;
+      problems.push(`${what}: ${(error as Error).message ?? String(error)}`);
+      return false;
+    }
+  };
 
   // 1. Undecided customer messages. Ones a staff member is already on (coexistence: a human reply
   // in the thread within the pause window around the message) are theirs, not ours.
@@ -58,11 +83,11 @@ export async function runSweep(db: pg.Pool, deps: SweepDeps = {}): Promise<Sweep
   const handle = deps.handle ?? ((id: string) => handleInboundMessage(db, id));
   for (const row of undecided) {
     if (Number(row.age_minutes) <= SWEEP.aiReplyWithinMinutes) {
-      await handle(row.id);
-      result.retried += 1;
+      if (await attempt("retrying a message", () => handle(row.id))) result.retried += 1;
     } else {
-      await handOffTooLate(db, row.id, row.conversation_id, deps.notify);
-      result.handedOff += 1;
+      if (await attempt("handing off a missed message", () => handOffTooLate(db, row.id, row.conversation_id, deps.notify))) {
+        result.handedOff += 1;
+      }
     }
   }
 
@@ -93,10 +118,24 @@ export async function runSweep(db: pg.Pool, deps: SweepDeps = {}): Promise<Sweep
   );
   const senders = deps.senders ?? liveSenders(db);
   for (const { conversation_id } of pendingConversations) {
-    const outcomes = await dispatchPendingOutbound(db, conversation_id, senders);
-    result.resent += outcomes.filter((o) => o.result === "delivered").length;
+    await attempt("resending a reply", async () => {
+      const outcomes = await dispatchPendingOutbound(db, conversation_id, senders);
+      result.resent += outcomes.filter((o) => o.result === "delivered").length;
+    });
   }
 
+  // 4. Every reply that will never arrive (given up, interrupted, refused, or reported undelivered
+  // by WhatsApp's status webhook) is a customer waiting on a person: tell staff, once each.
+  if (deps.notify !== null) {
+    await attempt("alerting staff about failed replies", async () => {
+      result.failureAlerts = (await alertFailedDeliveries(db, deps.notify ?? {})).conversations;
+    });
+  }
+
+  if (problems.length) {
+    result.problem = `${problems.length} item(s) could not be processed; first: ${problems[0]}`.slice(0, 1000);
+    console.error("[sweep] problems:", problems);
+  }
   if (result.handedOff || result.failedInterrupted || result.failedStale) {
     console.error("[sweep] settled work that had fallen through:", result);
   }
@@ -119,6 +158,9 @@ async function handOffTooLate(db: pg.Pool, messageId: string, conversationId: st
     holdingText: null,
     error: "Stored but never processed; found by the sweep too late for an AI reply.",
   };
-  await recordOutcome(db, messageId, outcome);
-  if (notify !== null) await notifyStaffOfHandoff(outcome, notify ?? {});
+  const { decisionId } = await recordOutcome(db, messageId, outcome);
+  if (notify !== null) {
+    const alert = await notifyStaffOfHandoff(outcome, notify ?? {});
+    await db.query("update decisions set staff_alert = $2 where id = $1", [decisionId, JSON.stringify(alertRecord(alert))]);
+  }
 }

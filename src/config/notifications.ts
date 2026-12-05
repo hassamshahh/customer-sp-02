@@ -24,7 +24,19 @@ export const COD_TEMPLATE = {
   buttons: ["Confirm order", "Cancel order", "Talk to us"],
 } as const;
 
-export const SYSTEM_TEMPLATES = [WHATSAPP_ALERT_TEMPLATE, COD_TEMPLATE] as const;
+// Owner (operator) alert, for the person who runs the deployment: values = business name, what
+// needs attention. Only created when OPERATOR_ALERT_WHATSAPP is set. Owner alerts otherwise go by
+// email only, which a WhatsApp-only client may not have set up.
+export const OWNER_ALERT_TEMPLATE = {
+  name: "maton_owner_alert",
+  language: "en",
+  category: "utility",
+  body: "Hello, the support automation for {{1}} needs attention: {{2}}. Please check it soon. Thank you.",
+  examples: ["Example Shop", "The AI could not process 3 messages"],
+  buttons: [],
+} as const;
+
+export const SYSTEM_TEMPLATES = [WHATSAPP_ALERT_TEMPLATE, COD_TEMPLATE, OWNER_ALERT_TEMPLATE] as const;
 
 const SYSTEM_TEMPLATE_NAMES: ReadonlySet<string> = new Set(SYSTEM_TEMPLATES.map((t) => t.name));
 export function isSystemTemplate(name: string): boolean {

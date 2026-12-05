@@ -25,8 +25,18 @@ import { sendBroadcast } from "../outreach/broadcast.ts";
 import { settingsView, broadcastsView, activityView, ordersView } from "./views.ts";
 import type { KnowledgeStructurer } from "../core/types.ts";
 import { page, esc, articlesView, loginView } from "./views.ts";
+import { loginBlocked, recordLoginFailure } from "../db/login-failures.ts";
+import { LOGIN_LIMITS } from "../config/limits.ts";
 
 const COOKIE = "sp_session";
+
+// The caller's address. Vercel sets x-real-ip and x-forwarded-for itself (a client cannot choose
+// them there); elsewhere every request shares one bucket, which still caps guessing overall.
+function clientIp(c: Context): string {
+  const real = c.req.header("x-real-ip")?.trim();
+  const forwarded = c.req.header("x-forwarded-for")?.split(",")[0]?.trim();
+  return real || forwarded || "unknown";
+}
 
 export type AdminConfig = {
   adminPasswordHash: string;
@@ -64,9 +74,18 @@ export function createAdminApp(deps: AdminDeps): Hono {
   });
 
   app.post("/login", async (c) => {
+    // Checked before the password, even a right one: otherwise the limit only slows the wrong guesses.
+    const ip = clientIp(c);
+    if (await loginBlocked(db, ip)) {
+      return c.html(
+        page(config.businessName, loginView(`Too many wrong passwords. Try again in ${LOGIN_LIMITS.windowMinutes} minutes.`), false),
+        429,
+      );
+    }
     const form = await c.req.parseBody();
     const password = typeof form.password === "string" ? form.password : "";
     if (!verifyPassword(password, config.adminPasswordHash)) {
+      await recordLoginFailure(db, ip);
       return c.html(page(config.businessName, loginView("Wrong password."), false), 401);
     }
     const { cookie } = issueSession(config.sessionSecret);

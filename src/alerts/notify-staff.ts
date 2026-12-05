@@ -2,14 +2,16 @@ import { clientConfig } from "../../client/config.ts";
 import { env } from "../config/env.ts";
 import { WHATSAPP_ALERT_TEMPLATE, WHATSAPP_ALERT_MAX_NUMBERS } from "../config/notifications.ts";
 import type { Outcome } from "../core/pipeline.ts";
-import { buildStaffAlert } from "./team.ts";
+import { buildStaffAlert, type StaffAlert } from "./team.ts";
 import { emailConfigured, sendTextEmail } from "./email.ts";
 import { sendWhatsAppTemplate } from "../channels/whatsapp/template-send.ts";
 
 // Tell the client's staff that a conversation needs a person. Email carries the reason + AI
 // summary; the WhatsApp template carries the reason only (invariant 7, team-alert rules). Never
-// the customer's message. Failures are logged, never thrown: a handoff is already recorded in the
-// database, and failing here would just retry the whole message for the sake of a notification.
+// the customer's message. Failures are returned and logged, never thrown: a handoff is already
+// recorded in the database, and failing here would just retry the whole message for the sake of a
+// notification. The caller stores the result in the audit (invariant 6), so a staff alert that
+// reached nobody is visible and reaches the owner alerts.
 
 export type NotifyDeps = {
   sendEmail?: (message: { to: string[]; subject: string; body: string }) => Promise<{ ok: boolean }>;
@@ -18,19 +20,41 @@ export type NotifyDeps = {
 
 export type NotifyResult = { emails: number; whatsapps: number; errors: string[] };
 
+// What is stored in decisions.staff_alert / messages.failure_alert.
+export type AlertRecord = NotifyResult & { at: string };
+
+export function alertRecord(result: NotifyResult, at: Date = new Date()): AlertRecord {
+  return { at: at.toISOString(), ...result };
+}
+
+// At least one staff member was actually told.
+export function reachedStaff(result: NotifyResult): boolean {
+  return result.emails + result.whatsapps > 0;
+}
+
 function settingsLink(): string {
   const base = env().SITE_URL?.replace(/\/+$/, "") ?? "";
   return base ? `${base}/` : "the settings page";
 }
 
 export async function notifyStaffOfHandoff(outcome: Outcome, deps: NotifyDeps = {}): Promise<NotifyResult> {
-  const alert = buildStaffAlert({ businessName: clientConfig.businessName, outcome, link: settingsLink() });
+  return notifyStaff(buildStaffAlert({ businessName: clientConfig.businessName, outcome, link: settingsLink() }), deps);
+}
+
+// Builds the alert for a reason that is not a pipeline decision (see failed-delivery.ts).
+export function staffAlertLink(): string {
+  return settingsLink();
+}
+
+export async function notifyStaff(alert: StaffAlert, deps: NotifyDeps = {}): Promise<NotifyResult> {
   const sendEmail = deps.sendEmail ?? ((m) => sendTextEmail(m));
   const sendTemplate = deps.sendTemplate ?? ((s) => sendWhatsAppTemplate(s));
   const result: NotifyResult = { emails: 0, whatsapps: 0, errors: [] };
+  let attempted = false;
 
   const emailRecipients = clientConfig.staff.map((s) => s.email).filter((e): e is string => Boolean(e));
   if (emailRecipients.length && (deps.sendEmail || emailConfigured())) {
+    attempted = true;
     try {
       const r = await sendEmail({ to: emailRecipients, subject: alert.emailSubject, body: alert.emailBody });
       if (r.ok) result.emails = emailRecipients.length;
@@ -45,6 +69,7 @@ export async function notifyStaffOfHandoff(outcome: Outcome, deps: NotifyDeps = 
     .filter((n): n is string => Boolean(n))
     .slice(0, WHATSAPP_ALERT_MAX_NUMBERS);
   for (const to of numbers) {
+    attempted = true;
     try {
       await sendTemplate({
         to,
@@ -56,6 +81,11 @@ export async function notifyStaffOfHandoff(outcome: Outcome, deps: NotifyDeps = 
     } catch (error) {
       result.errors.push(`whatsapp ${to}: ${(error as Error).message}`);
     }
+  }
+
+  // Nobody to tell is itself a failure: the handoff would otherwise vanish without a trace.
+  if (!attempted) {
+    result.errors.push("No staff alert channel: no staff WhatsApp number, and no staff email with email sending set up.");
   }
 
   if (result.errors.length) console.error("staff alert problems", result.errors);

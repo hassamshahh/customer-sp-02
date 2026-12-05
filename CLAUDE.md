@@ -104,4 +104,7 @@ npm run evals       # golden set; watch false auto-replies (must stay 0); costs 
 - [x] 5. Handoff: staff alert (email + WhatsApp template) and coexistence pause.
 - [x] 6. Modules: orders, COD, broadcasts/STOP, carts, welcome menu, weekly report; Settings/Activity/Orders pages.
 - [x] 7. Owner alerts, /health, self-healing sweep, setup CLI, Vercel + Trigger.dev wiring, docs/new-client.md.
+- [x] 7b. Readiness (2026-12-05): failed-delivery staff alerts, owner alerts by WhatsApp, /health
+      `processing`, sweep resilience, flood guard, login rate limit, live setup preflight (Meta IDs and
+      token, Trigger.dev env, deployed secrets), Node pinned to 24.
 - [ ] 8. First client.

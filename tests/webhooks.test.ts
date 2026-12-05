@@ -156,3 +156,67 @@ describe("webhook app", () => {
     expect(rows[0]).toEqual({ subject: "Delivery to Lahore", rfc_message_id: "abc123@mail.example.com" });
   });
 });
+
+describe("WhatsApp delivery status", () => {
+  function statusPayload(statuses: Record<string, unknown>[]) {
+    return {
+      object: "whatsapp_business_account",
+      entry: [{ id: "entry-1", changes: [{ field: "messages", value: { messaging_product: "whatsapp", metadata: { phone_number_id: "PNID" }, statuses } }] }],
+    };
+  }
+  async function post(payload: unknown) {
+    const body = JSON.stringify(payload);
+    const headers = { "x-hub-signature-256": expectedSignature(body, "app-secret"), "content-type": "application/json" };
+    return app().request("/webhooks/whatsapp", { method: "POST", headers, body });
+  }
+  async function sentReply(providerId: string) {
+    const { rows: c } = await db.query<{ id: string }>(
+      "insert into conversations (channel, customer_name, customer_handle, status) values ('whatsapp', 'Jane', '923001234567', 'open') returning id",
+    );
+    const { rows: m } = await db.query<{ id: string }>(
+      "insert into messages (conversation_id, channel, direction, author, body, provider_message_id, delivery_status)" +
+        " values ($1, 'whatsapp', 'outbound', 'ai', 'We deliver to Lahore.', $2, 'delivered') returning id",
+      [c[0]!.id, providerId],
+    );
+    return { conversationId: c[0]!.id, messageId: m[0]!.id };
+  }
+  const stateOf = async (messageId: string, conversationId: string) =>
+    (
+      await db.query(
+        "select m.delivery_status, m.delivery_error, c.status from messages m join conversations c on c.id = m.conversation_id where m.id = $1 and c.id = $2",
+        [messageId, conversationId],
+      )
+    ).rows[0];
+
+  it("marks a reply WhatsApp could not deliver as failed and puts the conversation in front of a person", async () => {
+    const { conversationId, messageId } = await sentReply("wamid.out-1");
+    const res = await post(
+      statusPayload([{ id: "wamid.out-1", status: "failed", recipient_id: "923001234567", errors: [{ code: 131047, title: "Re-engagement message", message: "More than 24 hours have passed" }] }]),
+    );
+    expect(res.status).toBe(200);
+    expect(enqueued).toHaveLength(0);
+    expect(await stateOf(messageId, conversationId)).toEqual({
+      delivery_status: "failed",
+      delivery_error: "WhatsApp reported it undelivered: Re-engagement message: More than 24 hours have passed",
+      status: "needs_human",
+    });
+  });
+
+  it("leaves a delivered or read reply alone, and ignores a status for a message we never sent", async () => {
+    const { conversationId, messageId } = await sentReply("wamid.out-2");
+    await post(statusPayload([{ id: "wamid.out-2", status: "delivered" }, { id: "wamid.out-2", status: "read" }, { id: "wamid.unknown", status: "failed" }]));
+    expect(await stateOf(messageId, conversationId)).toMatchObject({ delivery_status: "delivered", status: "open" });
+  });
+
+  it("is idempotent when Meta repeats a failure report", async () => {
+    const { conversationId, messageId } = await sentReply("wamid.out-3");
+    const failed = statusPayload([{ id: "wamid.out-3", status: "failed", errors: [{ title: "Undeliverable" }] }]);
+    await post(failed);
+    await db.query("update messages set failure_alerted_at = now() where id = $1", [messageId]);
+    await post(failed);
+    const { rows } = await db.query("select failure_alerted_at is not null as alerted from messages where id = $1", [messageId]);
+    // A repeat does not reset the message, so staff are not alerted a second time.
+    expect(rows[0].alerted).toBe(true);
+    expect((await stateOf(messageId, conversationId)).delivery_status).toBe("failed");
+  });
+});

@@ -545,9 +545,12 @@ try {
   // ===========================================================================================
   section("8. /health");
   const health = await app.request("/health");
-  const healthBody = (await health.json()) as { ok?: boolean };
+  const healthBody = (await health.json()) as { ok?: boolean; database?: string; background?: string; processing?: string };
   console.log(`   ${health.status} ${JSON.stringify(healthBody)}`);
-  check("healthy", health.status === 200 && healthBody.ok === true);
+  check("database and background jobs ok", healthBody.database === "ok" && healthBody.background === "ok");
+  // Step 6 handed off a message nobody processed in time: jobs run, but messages were not being
+  // handled, so the uptime monitor is told (503) even though every scheduled job is fine.
+  check("the missed message from step 6 shows as processing: failing (503)", health.status === 503 && healthBody.processing === "failing");
 
   // ===========================================================================================
   section("9. Weekly report");

@@ -5,7 +5,7 @@ import { verificationResponse, verifySignature } from "../channels/whatsapp/sign
 import { parseWhatsAppWebhook, whatsappWebhookSchema } from "../channels/whatsapp/inbound.ts";
 import { parseStaffEchoes } from "../channels/whatsapp/echoes.ts";
 import { parseInboundEmail, postmarkInboundSchema } from "../channels/email/inbound.ts";
-import { ensureConversation, insertInboundMessage, recordStaffEcho, type Channel } from "../db/repo.ts";
+import { ensureConversation, insertInboundMessage, markProviderDeliveryFailed, recordStaffEcho, type Channel } from "../db/repo.ts";
 import { WHATSAPP_LIMITS } from "../config/channels.ts";
 import { healthReport, runHealthChecks } from "../alerts/health.ts";
 
@@ -85,7 +85,16 @@ export function createApp(deps: WebhookDeps): Hono {
       }
     }
 
-    const { messages } = parseWhatsAppWebhook(parsed.data);
+    const { messages, statuses } = parseWhatsAppWebhook(parsed.data);
+
+    // A reply WhatsApp accepted but could not deliver (outside the 24-hour window, the number is
+    // not on WhatsApp...): without this it would stay "delivered" while the customer waits. Only
+    // the database is touched here, so the webhook stays fast; the sweep alerts staff.
+    for (const s of statuses) {
+      if (s.status === "failed") {
+        await markProviderDeliveryFailed(db, { channel: "whatsapp", providerMessageId: s.providerMessageId, error: s.error ?? "undelivered" });
+      }
+    }
     const enqueued: string[] = [];
     for (const m of messages) {
       const conversationId = await ensureConversation(db, {

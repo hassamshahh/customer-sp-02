@@ -4,13 +4,16 @@
 //   3. check the store connection(s),
 //   4. subscribe the Meta app to the WhatsApp Business Account and create the WhatsApp templates
 //      this deployment sends (Meta then reviews them; approval can take minutes to a day),
-//   5. print the addresses to paste into Meta, Postmark and the uptime monitor.
+//   5. check, read-only, that Trigger.dev holds the values the jobs need, that the Meta IDs and
+//      token are the right ones, and that the deployed site answers with the same webhook secrets,
+//   6. print the addresses to paste into Meta, Postmark and the uptime monitor.
 // `npm run setup -- --check` only checks: no migrations, no calls that change anything.
 import { existsSync } from "node:fs";
 import { clientConfig } from "../client/config.ts";
-import { env } from "../src/config/env.ts";
+import { env, type Env } from "../src/config/env.ts";
 import { applyMigrations } from "../src/db/migrate.ts";
-import { envChecks, templatesNeeded, usesWhatsApp, webhookAddresses } from "../src/setup/checks.ts";
+import { envChecks, templatesNeeded, usesWhatsApp, webhookAddresses, type Check } from "../src/setup/checks.ts";
+import { checkLiveSite, checkTriggerEnv, checkWhatsAppAccount } from "../src/setup/preflight.ts";
 import { normaliseShopDomain } from "../src/integrations/shopify/client.ts";
 import { fetchRecentShopifyOrders } from "../src/integrations/shopify/orders.ts";
 import { fetchRecentWooOrders, wooCredentials } from "../src/integrations/woocommerce/client.ts";
@@ -67,44 +70,65 @@ async function main() {
   }
   if (!domain && !e.WOOCOMMERCE_SITE_URL) ok("no store connected (not needed by this configuration)");
 
+  console.log("\nBackground jobs (Trigger.dev)");
+  report(await checkTriggerEnv(e));
+
   if (usesWhatsApp(e, clientConfig)) {
     console.log("\nWhatsApp");
     const creds = { wabaId: e.WHATSAPP_WABA_ID!, accessToken: e.WHATSAPP_ACCESS_TOKEN! };
-    if (!checkOnly) {
-      const sub = await subscribeAppToWaba(creds);
-      if (sub.ok) ok("app subscribed to the WhatsApp Business Account's webhooks");
-      else fail(sub.error);
-      for (const t of templatesNeeded(clientConfig)) {
-        const r = await createTemplate(creds, {
-          name: t.name,
-          language: t.language,
-          category: t.category,
-          body: t.body,
-          examples: [...t.examples],
-          buttons: [...t.buttons],
-        });
-        if (r.ok) ok(`template ${t.name} submitted to Meta (${r.status})`);
-        else if (isDuplicateTemplateError(r.error)) ok(`template ${t.name} already exists`);
-        else fail(`template ${t.name}: ${r.error}`);
-      }
-    }
-    const listed = await listTemplateStatuses(creds);
-    if (!listed.ok) fail(listed.error);
-    else {
-      for (const t of templatesNeeded(clientConfig)) {
-        const found = listed.templates.find((x) => x.name === t.name && x.language === t.language);
-        if (!found) fail(`template ${t.name} is not on the account${checkOnly ? " (run npm run setup)" : ""}`);
-        else if (found.status === "approved") ok(`template ${t.name} is approved`);
-        else warn(`template ${t.name} is ${found.status}${found.rejectedReason ? ` (${found.rejectedReason})` : ""}; it is used once Meta approves it`);
-      }
-    }
+    // The IDs and token first: with one of them wrong, every call below fails confusingly.
+    const account = await checkWhatsAppAccount(e);
+    report(account);
+    if (!account.some((c) => c.level === "error")) await whatsappTemplates(creds, e);
   }
+
+  console.log("\nDeployment");
+  report(await checkLiveSite(e));
 
   console.log("\nPoint these at the deployment");
   for (const line of webhookAddresses(e.SITE_URL!, e, clientConfig)) console.log(`  ${line}`);
 
   console.log(failed ? "\nSetup finished with problems (✗ above)." : "\nSetup complete.");
   process.exit(failed ? 1 : 0);
+}
+
+function report(checks: Check[]) {
+  for (const c of checks) (c.level === "error" ? fail : c.level === "warning" ? warn : ok)(c.message);
+}
+
+// Subscribe the app, submit only the templates the account does not have yet (re-submitting an
+// approved one is refused by Meta with a misleading "Invalid parameter"), then report each status.
+async function whatsappTemplates(creds: { wabaId: string; accessToken: string }, e: Env) {
+  const needed = templatesNeeded(clientConfig, e);
+  if (!checkOnly) {
+    const sub = await subscribeAppToWaba(creds);
+    if (sub.ok) ok("app subscribed to the WhatsApp Business Account's webhooks");
+    else fail(sub.error);
+    const before = await listTemplateStatuses(creds);
+    const existing = before.ok ? before.templates : [];
+    for (const t of needed) {
+      if (existing.some((x) => x.name === t.name && x.language === t.language)) continue;
+      const r = await createTemplate(creds, {
+        name: t.name,
+        language: t.language,
+        category: t.category,
+        body: t.body,
+        examples: [...t.examples],
+        buttons: [...t.buttons],
+      });
+      if (r.ok) ok(`template ${t.name} submitted to Meta (${r.status})`);
+      else if (isDuplicateTemplateError(r.error)) ok(`template ${t.name} already exists`);
+      else fail(`template ${t.name}: ${r.error}`);
+    }
+  }
+  const listed = await listTemplateStatuses(creds);
+  if (!listed.ok) return fail(listed.error);
+  for (const t of needed) {
+    const found = listed.templates.find((x) => x.name === t.name && x.language === t.language);
+    if (!found) fail(`template ${t.name} is not on the account${checkOnly ? " (run npm run setup)" : ""}`);
+    else if (found.status === "approved") ok(`template ${t.name} is approved`);
+    else warn(`template ${t.name} is ${found.status}${found.rejectedReason ? ` (${found.rejectedReason})` : ""}; it is used once Meta approves it`);
+  }
 }
 
 main().catch((error) => {

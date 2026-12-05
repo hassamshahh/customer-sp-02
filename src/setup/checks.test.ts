@@ -20,6 +20,8 @@ const whatsapp: Env = {
   WHATSAPP_APP_SECRET: "a",
   WHATSAPP_VERIFY_TOKEN: "v",
   WHATSAPP_WABA_ID: "w",
+  // Owner alerts reach the operator by WhatsApp (base has an operator email but no email sender).
+  OPERATOR_ALERT_WHATSAPP: "923000000000",
 };
 
 function config(over: Partial<Parameters<typeof loadClientConfig>[0] & object> = {}): ClientConfig {
@@ -52,7 +54,9 @@ describe("setup checks", () => {
   it("needs WhatsApp secrets when a module or a staff alert uses WhatsApp", () => {
     expect(errors(base, config({ modules: ["cod"] })).join(" ")).toContain("WHATSAPP_WABA_ID");
     expect(errors(base, config({ staff: [{ name: "O", whatsapp: "+920000000000" }] })).join(" ")).toContain("WHATSAPP_APP_SECRET");
-    expect(errors({ ...base, ...whatsapp, SHOPIFY_SHOP_DOMAIN: "s.myshopify.com", SHOPIFY_ACCESS_TOKEN: "t" }, config({ modules: ["cod"] }))).toEqual([]);
+    expect(
+      errors({ ...base, ...whatsapp, SHOPIFY_SHOP_DOMAIN: "s.myshopify.com", SHOPIFY_ACCESS_TOKEN: "t" }, config({ modules: ["cod"] })),
+    ).toEqual([]);
   });
 
   it("needs a store for orders, COD and carts", () => {
@@ -69,10 +73,27 @@ describe("setup checks", () => {
     expect(errors(base, config({ modules: ["weekly_report"] })).join(" ")).toContain("weekly report");
   });
 
-  it("warns, without failing, when nobody would hear about breakage", () => {
+  it("fails loudly when owner alerts could reach nobody", () => {
     const { OPERATOR_ALERT_EMAIL: _, ...noOperator } = base;
-    const warnings = envChecks({ ...noOperator, RESEND_API_KEY: "re", EMAIL_FROM_ADDRESS: "s@x.example" }, config());
-    expect(warnings).toEqual([{ level: "warning", message: expect.stringContaining("OPERATOR_ALERT_EMAIL") }]);
+    const sender = { RESEND_API_KEY: "re", EMAIL_FROM_ADDRESS: "s@x.example" };
+    // Neither channel set.
+    expect(errors({ ...noOperator, ...sender }, config()).join(" ")).toContain("OPERATOR_ALERT_WHATSAPP");
+    // An operator email with nothing to send it (today's WhatsApp-only test client).
+    expect(errors(base, config()).join(" ")).toContain("email sending is not");
+    // Either working channel is enough.
+    expect(errors({ ...base, ...sender }, config())).toEqual([]);
+    expect(errors({ ...noOperator, ...whatsapp }, config())).toEqual([]);
+  });
+
+  it("warns when the operator email cannot be sent but WhatsApp still reaches them", () => {
+    const checks = envChecks({ ...base, ...whatsapp }, config());
+    expect(checks.filter((c) => c.level === "error")).toEqual([]);
+    expect(checks.map((c) => c.message).join(" ")).toContain("owner alerts go by WhatsApp only");
+  });
+
+  it("an owner WhatsApp number needs the WhatsApp credentials", () => {
+    const { OPERATOR_ALERT_EMAIL: _, ...noOperator } = base;
+    expect(errors({ ...noOperator, OPERATOR_ALERT_WHATSAPP: "923000000000" }, config()).join(" ")).toContain("WHATSAPP_ACCESS_TOKEN");
   });
 
   it("creates only the templates this deployment sends", () => {
@@ -81,6 +102,7 @@ describe("setup checks", () => {
       "maton_team_alert",
       "maton_cod_confirm",
     ]);
+    expect(templatesNeeded(config(), { OPERATOR_ALERT_WHATSAPP: "923000000000" }).map((t) => t.name)).toEqual(["maton_owner_alert"]);
   });
 
   it("prints the webhook addresses for the channels in use", () => {

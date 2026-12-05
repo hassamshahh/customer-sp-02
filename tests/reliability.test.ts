@@ -4,7 +4,7 @@ import { dispatchPendingOutbound, liveSenders } from "../src/channels/dispatch.t
 import { TransientSendError, type ChannelSender, type OutboundMessage } from "../src/channels/types.ts";
 import { ensureConversation, insertInboundMessage } from "../src/db/repo.ts";
 import { runSweep, SWEEP } from "../src/jobs/sweep.ts";
-import { healthReport, runHealthChecks } from "../src/alerts/health.ts";
+import { healthReport, PROCESSING, runHealthChecks } from "../src/alerts/health.ts";
 import { jobRuns, recordJobRun } from "../src/db/job-runs.ts";
 import { loadConditions } from "../src/alerts/owner.ts";
 import { reset, testPool } from "./helpers.ts";
@@ -171,10 +171,78 @@ describe("sweep", () => {
   });
 });
 
+describe("sweep resilience", () => {
+  it("keeps going when one message throws, and reports the problem instead of failing the run", async () => {
+    const c = await conversation();
+    const bad = await inboundAged(c, 6);
+    const c2 = await ensureConversation(db, { channel: "whatsapp", customerName: "D", customerHandle: "923007777777" });
+    const good = await inboundAged(c2, 5);
+    const c3 = await ensureConversation(db, { channel: "whatsapp", customerName: "E", customerHandle: "923008888888" });
+    const pending = await outbound(c3, "pending", { ageMinutes: 5 });
+    const handled: string[] = [];
+    const r = await runSweep(db, {
+      handle: async (id) => {
+        if (id === bad) throw new Error("ANTHROPIC_API_KEY is required but not set.");
+        handled.push(id);
+      },
+      senders: { whatsapp: recordingSender("whatsapp") },
+      notify: null,
+    });
+    expect(handled).toEqual([good]);
+    expect(r).toMatchObject({ retried: 1, errors: 1, resent: 1 });
+    expect(r.problem).toContain("ANTHROPIC_API_KEY");
+    expect((await deliveryOf(pending)).delivery_status).toBe("delivered");
+
+    // recordJobRun keeps the problem, so owner alerts report it, without the run itself failing.
+    const recorded = await recordJobRun(db, "sweep", () => runSweep(db, { handle: async () => { throw new Error("still broken"); }, senders: {}, notify: null }));
+    expect(recorded.errors).toBeGreaterThan(0);
+    const [run] = (await jobRuns(db)).filter((j) => j.name === "sweep");
+    expect(run?.last_error).toContain("still broken");
+    expect(run?.last_ok_at).not.toBeNull();
+  });
+
+  it("alerts staff once about a reply WhatsApp later reported undelivered", async () => {
+    const c = await conversation();
+    await inboundAged(c, 20);
+    const failed = await outbound(c, "failed", { ageMinutes: 10 });
+    await db.query("update messages set delivery_error = 'WhatsApp reported it undelivered: Re-engagement message' where id = $1", [failed]);
+    const emails: { body: string }[] = [];
+    const templates: unknown[] = [];
+    const notify = { sendEmail: async (m: { to: string[]; subject: string; body: string }) => (emails.push(m), { ok: true }), sendTemplate: async (s: unknown) => void templates.push(s) };
+    const first = await runSweep(db, { handle: async () => {}, senders: {}, notify });
+    expect(first.failureAlerts).toBe(1);
+    expect(emails[0]!.body).toContain("Re-engagement message");
+    const second = await runSweep(db, { handle: async () => {}, senders: {}, notify });
+    expect(second.failureAlerts).toBe(0);
+    expect(templates).toHaveLength(1);
+  });
+
+  it("alerts about a reply it gave up on or that was interrupted, once per conversation", async () => {
+    const c = await conversation();
+    // Older than the sweep's lookback, so the sweep leaves the customer message itself alone.
+    await inboundAged(c, SWEEP.lookbackHours * 60 + 30);
+    await outbound(c, "pending", { ageMinutes: SWEEP.failPendingAfterHours * 60 + 5 });
+    await outbound(c, "sending", { claimedMinutesAgo: SWEEP.failSendingAfterMinutes + 5 });
+    const templates: unknown[] = [];
+    const r = await runSweep(db, { handle: async () => {}, senders: {}, notify: { sendTemplate: async (s) => void templates.push(s) } });
+    expect(r).toMatchObject({ failedStale: 1, failedInterrupted: 1, failureAlerts: 1 });
+    expect(templates).toHaveLength(1);
+  });
+
+  it("does not alert about a business-started template that failed (its own module reports it)", async () => {
+    const c = await conversation();
+    await outbound(c, "failed", { ageMinutes: 1 });
+    const templates: unknown[] = [];
+    const r = await runSweep(db, { handle: async () => {}, senders: {}, notify: { sendTemplate: async (s) => void templates.push(s) } });
+    expect(r.failureAlerts).toBe(0);
+    expect(templates).toHaveLength(0);
+  });
+});
+
 describe("health", () => {
   it("is ok on a quiet system", async () => {
     const report = healthReport(await runHealthChecks(db));
-    expect(report).toEqual({ status: 200, body: { ok: true, database: "ok", background: "ok" } });
+    expect(report).toEqual({ status: 200, body: { ok: true, database: "ok", background: "ok", processing: "ok" } });
   });
 
   it("is 503 when a customer message has gone undecided too long (jobs stopped)", async () => {
@@ -190,10 +258,46 @@ describe("health", () => {
     expect(healthReport(await runHealthChecks(db)).body.background).toBe("stalled");
   });
 
+  async function decisionWith(reason: string, ageMinutes = 5) {
+    const c = await conversation();
+    const m = await inboundAged(c, ageMinutes);
+    await db.query(
+      "insert into decisions (conversation_id, message_id, mode, decision, escalation_reason, created_at) values ($1, $2, 'autopilot', 'escalate', $3, now() - ($4 || ' minutes')::interval)",
+      [c, m, reason, String(ageMinutes)],
+    );
+  }
+
+  it("is 503 \"processing: failing\" when the sweep had to hand off a missed message, even with jobs running", async () => {
+    await db.query("insert into job_runs (name, last_started_at) values ('sweep', now())");
+    await decisionWith("missed_message");
+    const report = healthReport(await runHealthChecks(db));
+    expect(report.status).toBe(503);
+    expect(report.body).toMatchObject({ background: "ok", processing: "failing" });
+  });
+
+  it("tolerates an occasional AI error but not repeated ones", async () => {
+    for (let i = 0; i < PROCESSING.systemErrors - 1; i++) await decisionWith("system_error");
+    expect(healthReport(await runHealthChecks(db)).body.processing).toBe("ok");
+    await decisionWith("system_error");
+    expect(healthReport(await runHealthChecks(db)).body.processing).toBe("failing");
+  });
+
+  it("forgets failures older than its window", async () => {
+    await decisionWith("missed_message", PROCESSING.windowMinutes + 10);
+    expect(healthReport(await runHealthChecks(db)).body.processing).toBe("ok");
+  });
+
+  it("flags a message undecided past its first run and the next sweep, before jobs count as stalled", async () => {
+    const c = await conversation();
+    await inboundAged(c, PROCESSING.undecidedAfterMinutes + 3);
+    const report = healthReport(await runHealthChecks(db));
+    expect(report.body).toMatchObject({ background: "ok", processing: "failing" });
+  });
+
   it("reports an unreachable database without detail", () => {
-    expect(healthReport({ database: false, background: null })).toEqual({
+    expect(healthReport({ database: false, background: null, processing: null })).toEqual({
       status: 503,
-      body: { ok: false, database: "unreachable", background: "unknown" },
+      body: { ok: false, database: "unreachable", background: "unknown", processing: "unknown" },
     });
   });
 });

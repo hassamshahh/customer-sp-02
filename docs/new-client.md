@@ -28,10 +28,26 @@ Create each on the client's own account (or one you transfer to them at handover
 - **Anthropic**: an API key. Set a monthly spend limit.
 - **Trigger.dev**: a project. Copy the project ref (`proj_…`) and the production secret key (`tr_prod_…`).
 - **Vercel**: a project for the web app. Import the new repository.
-- **WhatsApp** (if any module or staff alert uses it): a Meta app with the WhatsApp product, the
-  client's number on it, and a permanent system-user access token with `whatsapp_business_messaging`
-  and `whatsapp_business_management`. You need the phone number ID, the WhatsApp Business Account
-  ID, the app secret, and a verify token (any random string you choose).
+- **WhatsApp** (if any module or staff alert uses it): a Meta app with the WhatsApp product and the
+  client's number on it. Meta shows three different long numbers; only one is the account ID:
+
+  | Number | Where | Goes in |
+  | --- | --- | --- |
+  | App ID | developers.facebook.com → the app | nowhere |
+  | Business portfolio ID | business.facebook.com → Business settings → Business info | nowhere |
+  | WhatsApp Business Account ID | WhatsApp Manager → account settings, or the app's WhatsApp → API Setup | `WHATSAPP_WABA_ID` |
+  | Phone number ID | the app's WhatsApp → API Setup, under the number | `WHATSAPP_PHONE_NUMBER_ID` |
+
+  The sending number and the templates must be on the same WhatsApp Business Account.
+
+  The access token must be **permanent**: Business settings → Users → System users → add an admin
+  system user → **Assign assets**: the app, and the WhatsApp account with full control → then
+  **Generate token** for that app, expiry **Never**, with `whatsapp_business_messaging` and
+  `whatsapp_business_management`. Generate the token *after* assigning the account; a token made
+  before keeps being refused ("This API is not supported for this WhatsApp Business Account"). The
+  temporary token on the API Setup page expires within a day.
+
+  Also copy the app secret (App settings → Basic) and choose a verify token (any random string).
 - **Email** (if the `email` module is used): Postmark inbound on a domain or subdomain the client
   owns, and Resend (or Postmark) for sending, with that domain verified.
 - **Store**: for Shopify, a custom app with **read_orders** only (no write scopes). For
@@ -39,7 +55,9 @@ Create each on the client's own account (or one you transfer to them at handover
 
 ## 4. Fill in `.env`
 
-Copy `.env.example` to `.env` and fill it in. Then run:
+Copy `.env.example` to `.env` and fill it in. Set `OPERATOR_ALERT_WHATSAPP` (your own WhatsApp
+number) and/or `OPERATOR_ALERT_EMAIL`: these are how *you* hear that something broke, and setup
+refuses to pass without one that works. Then run:
 
 ```bash
 npm install
@@ -56,18 +74,29 @@ Fix it until it shows no ✗.
 npm run setup
 ```
 
-This applies the database migrations, checks the store connection, subscribes the Meta app to the
-WhatsApp account's webhooks, and submits the WhatsApp templates this client needs (the staff alert,
-and the COD confirmation if `cod` is on). It is safe to run again; run it again later to see whether
-Meta has approved the templates. It ends by printing the addresses for step 7.
+This applies the database migrations, checks the store connection, and checks the WhatsApp IDs and
+token against Meta: it says plainly if `WHATSAPP_WABA_ID` holds the app or portfolio ID, if the
+token is temporary or about to expire, if the token's system user lacks the account, or if the phone
+number is on a different account. It then subscribes the Meta app to the account's webhooks and
+submits the templates this client needs that are not on the account yet (the staff alert, the owner
+alert, and the COD confirmation if `cod` is on). It is safe to run again; run it again later to see
+whether Meta has approved the templates. It ends by printing the addresses for step 7.
+
+The Trigger.dev and Deployment sections fail until step 6 is done; that is expected the first time.
 
 ## 6. Deploy
+
+Always migrate before deploying code: `npm run setup` (step 5) applies the migrations, and new code
+may write columns an older database does not have. For later updates, run `npm run db:migrate`
+against the client's database first, then deploy.
 
 1. **Vercel**: add every `.env` value under Project → Settings → Environment Variables, then
    deploy. Vercel serves `src/server.ts`. Put the deployment's URL in `SITE_URL` (in Vercel and in
    `.env`).
-2. **Trigger.dev**: add the same values under the project's Environment Variables (Production),
-   then deploy the jobs:
+2. **Trigger.dev**: add the same values under the project's Environment Variables (Production).
+   Trigger.dev does **not** read Vercel's values: the replies, alerts and syncs run here, so a
+   value missing here (most often `ANTHROPIC_API_KEY` or a rotated `WHATSAPP_ACCESS_TOKEN`) means
+   messages arrive but nothing answers while the site looks fine. Then deploy the jobs:
 
    ```bash
    npx trigger.dev@4.9.1 login
@@ -76,6 +105,10 @@ Meta has approved the templates. It ends by printing the addresses for step 7.
 
    This creates the schedules declared in `src/jobs/tasks.ts`: the sweep every 10 minutes, COD sync
    every 10, cart sync every 15, owner alerts every 15, and the weekly report on Mondays.
+3. Run `npm run setup -- --check` again. It now also confirms that Trigger.dev holds every value the
+   jobs need (and the same visible ones as `.env`), and that the deployed site answers `/health`
+   and holds the same verify token and app secret as `.env`. Fix every ✗ before step 7. Whenever
+   you rotate a secret, change it in all three places (`.env`, Vercel, Trigger.dev) and re-run this.
 
 ## 7. Point the webhooks at it
 
@@ -114,6 +147,11 @@ npm run test-chat     # talk to the pipeline in the terminal
 Then send a WhatsApp message and an email to the client's real number and address. Check that the
 staff alert arrives, and that the conversation appears on the Activity page.
 
+To try WhatsApp before the client's number is ready, use Meta's free test number (the app's
+WhatsApp → API Setup): put its phone number ID and *its* WhatsApp Business Account ID in `.env`,
+Vercel and Trigger.dev, and add your own number to its "To" list. It can only message numbers on
+that list. Switch back to the client's IDs, and delete any made-up test policies, before handover.
+
 ## 10. Switch on modules and hand over
 
 Show the client the settings page:
@@ -130,10 +168,18 @@ Switch to **autopilot** only once the drafts in shadow mode look right.
 
 ## What tells you something is wrong
 
-- **Owner alerts** (`OPERATOR_ALERT_EMAIL`): repeated AI failures, replies that could not be
-  delivered, a scheduled job reporting a problem (refused Shopify token, template not approved), or
-  unusually high AI usage. Each condition is emailed at most once a day.
-- **The uptime monitor**: the site or database is down, or background jobs have stopped.
+- **Owner alerts** (`OPERATOR_ALERT_WHATSAPP` and/or `OPERATOR_ALERT_EMAIL`): repeated AI
+  failures, replies that could not be delivered, staff alerts that reached nobody, a scheduled job
+  reporting a problem (refused Shopify token, template not approved), or unusually high AI usage.
+  Each condition is sent at most once a day.
+- **Staff alerts for failed replies**: when WhatsApp reports a reply undelivered, or a send is
+  refused or given up, the conversation goes to a person and staff are alerted once.
+- **Message floods**: a chat sending more than 10 messages a minute (or 30 in ten minutes) is an
+  auto-responder or another bot. The assistant stops answering it, runs no model, and alerts staff
+  once per half hour for that chat.
+- **The uptime monitor**: the site or database is down, background jobs have stopped, or customer
+  messages are failing to be handled (`processing: failing` in the `/health` response).
+- **The settings page sign-in** locks an address out for 15 minutes after 10 wrong passwords.
 - **The Orders page**: the last COD and cart sync, and any problem they hit.
 
 ## Moving the deployment to the client

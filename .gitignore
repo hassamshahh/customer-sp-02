@@ -7,3 +7,5 @@ dist/
 .trigger/
 *.log
 .DS_Store
+# Eval runs (paid; kept locally, not committed)
+evals/results/

@@ -2,15 +2,19 @@ import type pg from "pg";
 import { clientConfig } from "../../client/config.ts";
 import { env } from "../config/env.ts";
 import { emailConfigured, sendTextEmail } from "./email.ts";
+import { OWNER_ALERT_TEMPLATE } from "../config/notifications.ts";
+import { sendWhatsAppTemplate } from "../channels/whatsapp/template-send.ts";
+import { shorten } from "./team.ts";
 
-// Owner alerts: tell the person who runs this deployment (OPERATOR_ALERT_EMAIL) when something
-// needs fixing, once a day per condition. Staff handoff alerts are separate (notify-staff.ts):
+// Owner alerts: tell the person who runs this deployment (OPERATOR_ALERT_EMAIL by email and/or
+// OPERATOR_ALERT_WHATSAPP by WhatsApp template) when something needs fixing, once a day per condition. Staff handoff alerts are separate (notify-staff.ts):
 // these are about the system, not about a customer.
 
 export const ALERT_THRESHOLDS = {
   windowHours: 1,
   pipelineFailures: 3, // system_error decisions in the window
   deliveryFailures: 3, // replies that failed to send in the window
+  staffAlertFailures: 1, // handoffs whose staff alert reached nobody: one is already a waiting customer
   // Both conditions on purpose: a small shop tripling from a tiny base is not a spike.
   spendSpikeMinTokens: 200_000,
   spendSpikeMultiplier: 3,
@@ -19,6 +23,9 @@ export const ALERT_THRESHOLDS = {
 export type Conditions = {
   pipelineFailures: number;
   deliveryFailures: number;
+  // Handoffs whose staff alert reached nobody (decisions.staff_alert / messages.failure_alert): a
+  // customer is waiting and no staff member knows. Alerted from the first one.
+  staffAlertFailures: number;
   // Scheduled jobs whose last run ended with an error or a problem a person must fix.
   jobProblems: { job: string; error: string }[];
   tokensToday: number;
@@ -26,7 +33,9 @@ export type Conditions = {
 };
 
 export type PendingAlert = {
-  kind: "pipeline_failures" | "delivery_failures" | "job_problem" | "spend_spike";
+  kind: "pipeline_failures" | "delivery_failures" | "staff_alert_failures" | "job_problem" | "spend_spike";
+  // Short, for the WhatsApp template ("needs attention: …"); subject and detail are for email.
+  headline: string;
   // One alert a day for a condition that persists (the date is in the key).
   dedupeKey: string;
   subject: string;
@@ -49,6 +58,7 @@ export function decideAlerts(c: Conditions, businessName: string, now: Date = ne
   if (c.pipelineFailures >= t.pipelineFailures) {
     alerts.push({
       kind: "pipeline_failures",
+      headline: `the AI could not process ${c.pipelineFailures} messages in the last hour`,
       dedupeKey: today,
       subject: `${businessName}: the AI could not process ${c.pipelineFailures} messages`,
       detail:
@@ -60,6 +70,7 @@ export function decideAlerts(c: Conditions, businessName: string, now: Date = ne
   if (c.deliveryFailures >= t.deliveryFailures) {
     alerts.push({
       kind: "delivery_failures",
+      headline: `${c.deliveryFailures} replies could not be delivered in the last hour`,
       dedupeKey: today,
       subject: `${businessName}: ${c.deliveryFailures} replies could not be delivered`,
       detail:
@@ -67,9 +78,22 @@ export function decideAlerts(c: Conditions, businessName: string, now: Date = ne
         "conversations are marked as needing a person. Check the WhatsApp / email credentials and the Activity page.",
     });
   }
+  if (c.staffAlertFailures >= t.staffAlertFailures) {
+    alerts.push({
+      kind: "staff_alert_failures",
+      headline: `${c.staffAlertFailures} staff alerts reached nobody, so customers may be waiting`,
+      dedupeKey: today,
+      subject: `${businessName}: staff were not told about ${c.staffAlertFailures} conversations`,
+      detail:
+        `${c.staffAlertFailures} conversations needed a person in the last ${t.windowHours} hour(s), but the staff ` +
+        "alert reached nobody. Those customers may be waiting. Check the staff WhatsApp number and the " +
+        "maton_team_alert template, or the email settings, then open the Activity page.",
+    });
+  }
   for (const p of c.jobProblems) {
     alerts.push({
       kind: "job_problem",
+      headline: `${JOB_LABEL[p.job] ?? p.job} reported a problem`,
       dedupeKey: `${today}:${p.job}`,
       subject: `${businessName}: ${JOB_LABEL[p.job] ?? p.job} needs attention`,
       detail: `${JOB_LABEL[p.job] ?? p.job} reported: ${p.error}`,
@@ -82,6 +106,7 @@ export function decideAlerts(c: Conditions, businessName: string, now: Date = ne
   ) {
     alerts.push({
       kind: "spend_spike",
+      headline: "AI usage is much higher than usual today",
       dedupeKey: today,
       subject: `${businessName}: AI usage is much higher than usual today`,
       detail:
@@ -94,7 +119,7 @@ export function decideAlerts(c: Conditions, businessName: string, now: Date = ne
 
 export async function loadConditions(db: pg.Pool): Promise<Conditions> {
   const window = `${ALERT_THRESHOLDS.windowHours} hours`;
-  const [pipeline, delivery, jobs, tokens] = await Promise.all([
+  const [pipeline, delivery, unalerted, jobs, tokens] = await Promise.all([
     db.query<{ n: string }>(
       // A message the sweep found too late also means processing failed (the job never ran it).
       "select count(*)::text as n from decisions where escalation_reason in ('system_error', 'missed_message')" +
@@ -103,6 +128,15 @@ export async function loadConditions(db: pg.Pool): Promise<Conditions> {
     ),
     db.query<{ n: string }>(
       "select count(*)::text as n from messages where direction = 'outbound' and delivery_status = 'failed' and created_at > now() - $1::interval",
+      [window],
+    ),
+    db.query<{ n: string }>(
+      // A stored staff alert result that reached no one: { emails: 0, whatsapps: 0 }.
+      "select ((select count(*) from decisions where staff_alert is not null and created_at > now() - $1::interval" +
+        "   and coalesce((staff_alert->>'emails')::int, 0) + coalesce((staff_alert->>'whatsapps')::int, 0) = 0)" +
+        " + (select count(distinct conversation_id) from messages where failure_alert is not null" +
+        "   and failure_alerted_at > now() - $1::interval" +
+        "   and coalesce((failure_alert->>'emails')::int, 0) + coalesce((failure_alert->>'whatsapps')::int, 0) = 0))::text as n",
       [window],
     ),
     db.query<{ name: string; last_error: string }>("select name, last_error from job_runs where last_error is not null order by name"),
@@ -116,6 +150,7 @@ export async function loadConditions(db: pg.Pool): Promise<Conditions> {
   return {
     pipelineFailures: Number(pipeline.rows[0]?.n ?? 0),
     deliveryFailures: Number(delivery.rows[0]?.n ?? 0),
+    staffAlertFailures: Number(unalerted.rows[0]?.n ?? 0),
     jobProblems: jobs.rows.map((r) => ({ job: r.name, error: r.last_error })),
     tokensToday: Number(tokens.rows[0]?.today ?? 0),
     tokensDailyAverage: Number(tokens.rows[0]?.avg ?? 0),
@@ -129,16 +164,30 @@ export function operatorEmails(): string[] {
     .filter((s) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s));
 }
 
+// WhatsApp numbers for owner alerts (OPERATOR_ALERT_WHATSAPP), digits only.
+export function operatorWhatsApps(): string[] {
+  return (env().OPERATOR_ALERT_WHATSAPP ?? "")
+    .split(",")
+    .map((s) => s.replace(/[^\d]/g, ""))
+    .filter((s) => s.length >= 8 && s.length <= 15);
+}
+
 export type OwnerAlertsResult = { raised: number; sent: number; skipped?: string };
 
+type SendEmail = (m: { to: string[]; subject: string; body: string }) => Promise<{ ok: true } | { ok: false; error: string }>;
+type SendTemplate = (send: { to: string; name: string; language: string; bodyParams: string[] }) => Promise<unknown>;
+
+// An alert counts as sent when it reached the operator by at least one channel (email, WhatsApp).
+// When it reached nobody, the reason is stored on the owner_alerts row.
 export async function runOwnerAlerts(
   db: pg.Pool,
-  sendEmail: (m: { to: string[]; subject: string; body: string }) => Promise<{ ok: true } | { ok: false; error: string }> = (m) =>
-    sendTextEmail(m),
+  sendEmail: SendEmail = (m) => sendTextEmail(m),
   now: Date = new Date(),
+  sendTemplate: SendTemplate = (s) => sendWhatsAppTemplate(s),
 ): Promise<OwnerAlertsResult> {
   const alerts = decideAlerts(await loadConditions(db), clientConfig.businessName, now);
-  const to = operatorEmails();
+  const emails = operatorEmails();
+  const phones = operatorWhatsApps();
   let raised = 0;
   let sent = 0;
   for (const alert of alerts) {
@@ -150,16 +199,36 @@ export async function runOwnerAlerts(
     const id = rows[0]?.id;
     if (!id) continue;
     raised += 1;
-    let error: string | null = null;
-    if (!to.length) error = "OPERATOR_ALERT_EMAIL is not set";
-    else if (!emailConfigured()) error = "email sending is not configured";
-    else {
-      const r = await sendEmail({ to, subject: alert.subject, body: `${alert.detail}\n\n— ${clientConfig.businessName} support automation` });
-      if (r.ok) sent += 1;
-      else error = r.error;
+
+    let delivered = false;
+    const errors: string[] = [];
+    if (emails.length && emailConfigured()) {
+      const r = await sendEmail({ to: emails, subject: alert.subject, body: `${alert.detail}\n\n— ${clientConfig.businessName} support automation` });
+      if (r.ok) delivered = true;
+      else errors.push(`email: ${r.error}`);
+    } else if (emails.length) {
+      errors.push("email sending is not configured");
     }
-    await db.query("update owner_alerts set sent_at = case when $2::text is null then now() end, error = $2 where id = $1", [id, error]);
-    if (error) console.error(`[owner-alerts] ${alert.subject}: not emailed (${error})`);
+    for (const to of phones) {
+      try {
+        await sendTemplate({
+          to,
+          name: OWNER_ALERT_TEMPLATE.name,
+          language: OWNER_ALERT_TEMPLATE.language,
+          bodyParams: [shorten(clientConfig.businessName, 60), shorten(alert.headline, 120)],
+        });
+        delivered = true;
+      } catch (error) {
+        errors.push(`whatsapp ${to}: ${(error as Error).message}`);
+      }
+    }
+    if (!emails.length && !phones.length) errors.push("OPERATOR_ALERT_EMAIL and OPERATOR_ALERT_WHATSAPP are not set");
+
+    // Sent if anyone got it; the errors of a channel that failed are kept either way.
+    const error = errors.length ? errors.join("; ").slice(0, 1000) : null;
+    if (delivered) sent += 1;
+    await db.query("update owner_alerts set sent_at = case when $2 then now() end, error = $3 where id = $1", [id, delivered, error]);
+    if (!delivered) console.error(`[owner-alerts] ${alert.subject}: reached nobody (${error})`);
   }
   return { raised, sent };
 }

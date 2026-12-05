@@ -23,3 +23,23 @@ export const KNOWLEDGE_LIMITS = {
   articleTitleMaxChars: 200,
   articleBodyMaxChars: 20_000,
 } as const;
+
+// A conversation receiving messages faster than a person types is an auto-responder or another bot
+// (two bots answering each other loop forever and spend money on every turn). Past either limit
+// the message is handed to a person with no model call and no reply, and staff are alerted once
+// per quietMinutes for that conversation, not once per message.
+export const FLOOD_LIMITS = {
+  windows: [
+    { seconds: 60, maxMessages: 10 },
+    { seconds: 600, maxMessages: 30 },
+  ],
+  quietMinutes: 30,
+} as const;
+
+// Settings-page sign-in: past maxPerIp failures from one address, or maxTotal from everyone (a
+// guesser spreading over many addresses), sign-in is refused until the window has passed.
+export const LOGIN_LIMITS = {
+  windowMinutes: 15,
+  maxPerIp: 10,
+  maxTotal: 100,
+} as const;
