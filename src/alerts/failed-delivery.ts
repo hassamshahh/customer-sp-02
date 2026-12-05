@@ -1,7 +1,7 @@
 import type pg from "pg";
 import { clientConfig } from "../../client/config.ts";
 import { buildStaffAlertFor } from "./team.ts";
-import { alertRecord, notifyStaff, staffAlertLink, type NotifyDeps, type NotifyResult } from "./notify-staff.ts";
+import { alertRecord, notifyStaff, reachedStaff, staffAlertLink, type NotifyDeps, type NotifyResult } from "./notify-staff.ts";
 
 // Invariant 7: a reply that will never reach the customer means the customer is waiting on a
 // person, so staff are told, once per failed reply. Covers every way a reply fails: refused at send
@@ -62,7 +62,7 @@ export async function alertFailedDeliveries(
       link: staffAlertLink(),
     });
     const result: NotifyResult = await notifyStaff(alert, deps);
-    if (result.emails + result.whatsapps > 0) reached += 1;
+    if (reachedStaff(result)) reached += 1;
     await db.query("update messages set failure_alert = $2 where id = any($1::uuid[])", [ids, JSON.stringify(alertRecord(result))]);
   }
   return { conversations: byConversation.size, messages: rows.length, reached };

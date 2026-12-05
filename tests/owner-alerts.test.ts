@@ -105,6 +105,23 @@ describe("runOwnerAlerts", () => {
     expect(templates.map((t) => [t.to, t.name])).toEqual([["923007654321", "maton_owner_alert"]]);
   });
 
+  it("posts every owner alert to the team's Slack channel too", async () => {
+    await failSync();
+    const posts: string[] = [];
+    const postSlack = async (t: string) => (posts.push(t), { ok: true as const });
+    const r = await runOwnerAlerts(db, async () => ({ ok: true }), NOW, async () => undefined, [], postSlack);
+    expect(r).toEqual({ raised: 1, sent: 1 });
+    expect(posts).toHaveLength(1);
+    expect(posts[0]).toContain("Shopify refused our access token.");
+  });
+
+  it("keeps Slack's refusal when nothing else reached anyone", async () => {
+    await failSync();
+    await runOwnerAlerts(db, async () => ({ ok: true }), NOW, async () => undefined, [], async () => ({ ok: false, error: "Slack answered HTTP 404: no_service" }));
+    const { rows } = await db.query("select sent_at, error from owner_alerts");
+    expect(rows[0]).toEqual({ sent_at: null, error: "slack: Slack answered HTTP 404: no_service" });
+  });
+
   it("does not send to staff when an operator channel works", async () => {
     process.env.OPERATOR_ALERT_WHATSAPP = "923001234567";
     await failSync();
@@ -155,6 +172,8 @@ describe("runOwnerAlerts", () => {
     };
     await decision({ emails: 0, whatsapps: 0, errors: ["whatsapp: refused"] });
     await decision({ emails: 0, whatsapps: 1, errors: [] });
+    // Reaching the team's Slack channel counts as reaching staff.
+    await decision({ emails: 0, whatsapps: 0, slack: 1, errors: ["whatsapp: refused"] });
     await decision(null);
     // A failed reply whose alert reached nobody counts once per conversation.
     await db.query(

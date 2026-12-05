@@ -46,6 +46,33 @@ describe("handleInboundMessage", () => {
     expect(sent).toHaveLength(1);
   });
 
+  it("posts a handoff to the team's Slack channel with the reason, and counts it as reaching staff", async () => {
+    const { messageId } = await inbound("I demand a refund, my card number is 4111");
+    const posts: string[] = [];
+    const result = await handleInboundMessage(db, messageId, {
+      pipeline: {
+        classifier: fakeClassifier(classification({ intent: "refund_or_money", flags: ["money_request"] })),
+        answerer: fakeAnswerer({ canAnswer: false, reply: "", citations: [], confidence: "low" }),
+        orders: null,
+      },
+      senders: {},
+      notify: {
+        sendEmail: async () => ({ ok: false }),
+        sendTemplate: async () => {
+          throw new Error("template not approved");
+        },
+        postSlack: async (t) => (posts.push(t), { ok: true }),
+      },
+    });
+    expect(result.alerted).toBe(true);
+    expect(posts).toHaveLength(1);
+    expect(posts[0]).toContain("needs a person");
+    // Never the customer's own words (invariant 7).
+    expect(posts[0]).not.toContain("4111");
+    const { rows } = await db.query("select staff_alert from decisions");
+    expect(rows[0].staff_alert).toMatchObject({ emails: 0, whatsapps: 0, slack: 1 });
+  });
+
   it("alerts staff on an escalation via the injected senders", async () => {
     const { messageId } = await inbound("I demand a refund");
     const emails: unknown[] = [];

@@ -207,3 +207,34 @@ export async function checkLiveSite(e: Pick<Env, "SITE_URL" | "WHATSAPP_VERIFY_T
   }
   return out;
 }
+
+// ---------------------------------------------------------------------------------------------
+// Slack: the webhook is live, without posting anything to the channel. An empty post is refused
+// with "no_text" by a working webhook, and with no_service / invalid_token / channel_is_archived
+// by one that was removed or whose channel is gone.
+// ---------------------------------------------------------------------------------------------
+
+export async function checkSlackWebhook(e: Pick<Env, "SLACK_WEBHOOK_URL">, fetchImpl: Fetch = fetch): Promise<Check[]> {
+  if (!e.SLACK_WEBHOOK_URL) return [];
+  let status = 0;
+  let text = "";
+  try {
+    const res = await fetchImpl(e.SLACK_WEBHOOK_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+      signal: AbortSignal.timeout(20_000),
+    });
+    status = res.status;
+    text = (await res.text()).trim();
+  } catch (error) {
+    return [{ level: "error", message: `Slack could not be reached: ${(error as Error).message}` }];
+  }
+  if (/no_text|missing_text/i.test(text)) return [{ level: "ok", message: "the Slack webhook is live (nothing was posted)" }];
+  return [
+    {
+      level: "error",
+      message: `SLACK_WEBHOOK_URL is not working (HTTP ${status}: ${text.slice(0, 80) || "no answer"}). Make a new Incoming Webhook for the team's channel.`,
+    },
+  ];
+}

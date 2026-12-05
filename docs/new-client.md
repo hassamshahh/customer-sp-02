@@ -16,7 +16,7 @@ clients: each copy has its own database, accounts and secrets.
 | `languages` | The languages customers write in (`en`, `ur`, `roman_ur`, `ar`). |
 | `timezone` | IANA name, e.g. `Asia/Karachi`. The weekly report goes out Monday 09:00 here. |
 | `phoneCountryCode` | Digits only, e.g. `92`. Turns local store numbers (`0300 …`) into WhatsApp numbers. |
-| `staff` | Who gets handoff alerts: a name, and a WhatsApp number and/or an email address. |
+| `staff` | Who gets handoff alerts: a name, and a WhatsApp number and/or an email address. With a Slack channel (below) this can be just names and emails. |
 | `handoff` | `alert` (staff reply from anywhere) or `coexistence` (staff reply in the WhatsApp Business app, and their reply pauses the bot on that chat for 3 hours). |
 | `modules` | The features this client has: `orders`, `email`, `cod`, `broadcasts`, `carts`, `welcome_menu`, `weekly_report`. The client switches each one on or off on the settings page. |
 
@@ -48,6 +48,15 @@ Create each on the client's own account (or one you transfer to them at handover
   temporary token on the API Setup page expires within a day.
 
   Also copy the app secret (App settings → Basic) and choose a verify token (any random string).
+- **Slack** (recommended for the team): in the client's Slack workspace, create an app at
+  api.slack.com/apps → **Incoming Webhooks** → on → **Add New Webhook to Workspace** → pick the
+  team's channel (e.g. `#support-handoffs`). Copy the URL into `SLACK_WEBHOOK_URL`. Every handoff
+  is posted there with the reason, the AI summary and a link; owner alerts too. The customer's own
+  message is never posted.
+- **Email alerts** (staff and owner alerts by email, and the weekly report): a Resend account with
+  the client's domain verified (Resend → Domains → add the DNS records it shows), then an API key.
+  Set `RESEND_API_KEY` and `EMAIL_FROM_ADDRESS` (e.g. `support@theirshop.com`, on that domain).
+  Every staff member with an `email` in `client/config.ts` then gets each handoff by email.
 - **Email** (if the `email` module is used): Postmark inbound on a domain or subdomain the client
   owns, and Resend (or Postmark) for sending, with that domain verified.
 - **Store**: for Shopify, a custom app with **read_orders** only (no write scopes). For
@@ -55,7 +64,9 @@ Create each on the client's own account (or one you transfer to them at handover
 
 ## 4. Fill in `.env`
 
-Copy `.env.example` to `.env` and fill it in. Owner alerts (the system itself is broken: AI key
+Copy `.env.example` to `.env` and fill it in. Handoff alerts go to the Slack channel, the staff
+WhatsApp numbers and the staff emails, whichever are set up; setup fails if they could reach nobody.
+Owner alerts (the system itself is broken: AI key
 missing, replies failing, a job stopped) go to the staff in `client/config.ts` by default. If you
 maintain the deployment for the client and want them yourself instead, set `OPERATOR_ALERT_WHATSAPP`
 and/or `OPERATOR_ALERT_EMAIL`. Setup fails if owner alerts could reach nobody. Then run:
@@ -169,8 +180,8 @@ Switch to **autopilot** only once the drafts in shadow mode look right.
 
 ## What tells you something is wrong
 
-- **Owner alerts** (to `OPERATOR_ALERT_WHATSAPP` / `OPERATOR_ALERT_EMAIL` if set, otherwise to the
-  client's staff): repeated AI
+- **Owner alerts** (to the Slack channel, plus `OPERATOR_ALERT_WHATSAPP` / `OPERATOR_ALERT_EMAIL` if
+  set, otherwise the client's staff): repeated AI
   failures, replies that could not be delivered, staff alerts that reached nobody, a scheduled job
   reporting a problem (refused Shopify token, template not approved), or unusually high AI usage.
   Each condition is sent at most once a day.

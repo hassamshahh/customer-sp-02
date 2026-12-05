@@ -5,9 +5,10 @@ import type { Outcome } from "../core/pipeline.ts";
 import { buildStaffAlert, type StaffAlert } from "./team.ts";
 import { emailConfigured, sendTextEmail } from "./email.ts";
 import { sendWhatsAppTemplate } from "../channels/whatsapp/template-send.ts";
+import { postToSlack, slackConfigured, type PostSlack } from "./slack.ts";
 
-// Tell the client's staff that a conversation needs a person. Email carries the reason + AI
-// summary; the WhatsApp template carries the reason only (invariant 7, team-alert rules). Never
+// Tell the client's staff that a conversation needs a person. Email and the team's Slack channel
+// carry the reason + AI summary; the WhatsApp template carries the reason only (invariant 7, team-alert rules). Never
 // the customer's message. Failures are returned and logged, never thrown: a handoff is already
 // recorded in the database, and failing here would just retry the whole message for the sake of a
 // notification. The caller stores the result in the audit (invariant 6), so a staff alert that
@@ -16,9 +17,11 @@ import { sendWhatsAppTemplate } from "../channels/whatsapp/template-send.ts";
 export type NotifyDeps = {
   sendEmail?: (message: { to: string[]; subject: string; body: string }) => Promise<{ ok: boolean }>;
   sendTemplate?: (send: { to: string; name: string; language: string; bodyParams: string[] }) => Promise<unknown>;
+  postSlack?: PostSlack;
 };
 
-export type NotifyResult = { emails: number; whatsapps: number; errors: string[] };
+// slack: 1 when the post reached the team's Slack channel.
+export type NotifyResult = { emails: number; whatsapps: number; slack: number; errors: string[] };
 
 // What is stored in decisions.staff_alert / messages.failure_alert.
 export type AlertRecord = NotifyResult & { at: string };
@@ -29,7 +32,7 @@ export function alertRecord(result: NotifyResult, at: Date = new Date()): AlertR
 
 // At least one staff member was actually told.
 export function reachedStaff(result: NotifyResult): boolean {
-  return result.emails + result.whatsapps > 0;
+  return result.emails + result.whatsapps + (result.slack ?? 0) > 0;
 }
 
 function settingsLink(): string {
@@ -49,7 +52,8 @@ export function staffAlertLink(): string {
 export async function notifyStaff(alert: StaffAlert, deps: NotifyDeps = {}): Promise<NotifyResult> {
   const sendEmail = deps.sendEmail ?? ((m) => sendTextEmail(m));
   const sendTemplate = deps.sendTemplate ?? ((s) => sendWhatsAppTemplate(s));
-  const result: NotifyResult = { emails: 0, whatsapps: 0, errors: [] };
+  const postSlack = deps.postSlack ?? ((t) => postToSlack(t));
+  const result: NotifyResult = { emails: 0, whatsapps: 0, slack: 0, errors: [] };
   let attempted = false;
 
   const emailRecipients = clientConfig.staff.map((s) => s.email).filter((e): e is string => Boolean(e));
@@ -83,9 +87,18 @@ export async function notifyStaff(alert: StaffAlert, deps: NotifyDeps = {}): Pro
     }
   }
 
+  if (deps.postSlack || slackConfigured()) {
+    attempted = true;
+    const r = await postSlack(`${alert.emailSubject}
+
+${alert.emailBody}`);
+    if (r.ok) result.slack = 1;
+    else result.errors.push(`slack: ${r.error}`);
+  }
+
   // Nobody to tell is itself a failure: the handoff would otherwise vanish without a trace.
   if (!attempted) {
-    result.errors.push("No staff alert channel: no staff WhatsApp number, and no staff email with email sending set up.");
+    result.errors.push("No staff alert channel: no Slack webhook, no staff WhatsApp number, and no staff email with email sending set up.");
   }
 
   if (result.errors.length) console.error("staff alert problems", result.errors);

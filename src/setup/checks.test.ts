@@ -22,6 +22,8 @@ const whatsapp: Env = {
   WHATSAPP_WABA_ID: "w",
   // Owner alerts reach the operator by WhatsApp (base has an operator email but no email sender).
   OPERATOR_ALERT_WHATSAPP: "923000000000",
+  // Handoffs reach the team in Slack (the staff in config() have only an email, and base cannot send email).
+  SLACK_WEBHOOK_URL: "https://hooks.slack.com/services/T0/B0/x",
 };
 
 function config(over: Partial<Parameters<typeof loadClientConfig>[0] & object> = {}): ClientConfig {
@@ -111,6 +113,19 @@ describe("setup checks", () => {
     const opEmail = { OPERATOR_ALERT_EMAIL: "ops@x.example", RESEND_API_KEY: "re", EMAIL_FROM_ADDRESS: "s@x.example" };
     expect(templatesNeeded(waStaff, opEmail).map((t) => t.name)).toEqual(["maton_team_alert", "maton_cod_confirm"]);
     expect(templatesNeeded(config(), { OPERATOR_ALERT_WHATSAPP: "923000000000" }).map((t) => t.name)).toEqual(["maton_owner_alert"]);
+  });
+
+  it("fails when a handoff could reach nobody, and Slack alone is enough", () => {
+    const slack = "https://hooks.slack.com/services/T0/B0/x";
+    expect(errors(base, config()).join(" ")).toContain("Handoff alerts");
+    expect(errors({ ...base, SLACK_WEBHOOK_URL: slack }, config()).join(" ")).not.toContain("Handoff alerts");
+    // With no operator and no reachable staff, Slack also carries the owner alerts.
+    const { OPERATOR_ALERT_EMAIL: _, ...noOperator } = base;
+    expect(errors({ ...noOperator, SLACK_WEBHOOK_URL: slack }, config())).toEqual([]);
+  });
+
+  it("refuses a Slack URL that is not an Incoming Webhook", () => {
+    expect(errors({ ...base, SLACK_WEBHOOK_URL: "https://myteam.slack.com/archives/C123" }, config()).join(" ")).toContain("Incoming Webhook");
   });
 
   it("prints the webhook addresses for the channels in use", () => {

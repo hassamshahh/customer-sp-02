@@ -5,6 +5,7 @@ import { emailConfigured, sendTextEmail } from "./email.ts";
 import { OWNER_ALERT_TEMPLATE } from "../config/notifications.ts";
 import { sendWhatsAppTemplate } from "../channels/whatsapp/template-send.ts";
 import { shorten } from "./team.ts";
+import { postToSlack, slackConfigured, type PostSlack } from "./slack.ts";
 
 // Owner alerts: tell whoever looks after this deployment when something needs fixing, once a day per
 // condition. That is OPERATOR_ALERT_EMAIL / OPERATOR_ALERT_WHATSAPP when set and able to send (someone
@@ -133,12 +134,12 @@ export async function loadConditions(db: pg.Pool): Promise<Conditions> {
       [window],
     ),
     db.query<{ n: string }>(
-      // A stored staff alert result that reached no one: { emails: 0, whatsapps: 0 }.
+      // A stored staff alert result that reached no one: { emails: 0, whatsapps: 0, slack: 0 }.
       "select ((select count(*) from decisions where staff_alert is not null and created_at > now() - $1::interval" +
-        "   and coalesce((staff_alert->>'emails')::int, 0) + coalesce((staff_alert->>'whatsapps')::int, 0) = 0)" +
+        "   and coalesce((staff_alert->>'emails')::int, 0) + coalesce((staff_alert->>'whatsapps')::int, 0) + coalesce((staff_alert->>'slack')::int, 0) = 0)" +
         " + (select count(distinct conversation_id) from messages where failure_alert is not null" +
         "   and failure_alerted_at > now() - $1::interval" +
-        "   and coalesce((failure_alert->>'emails')::int, 0) + coalesce((failure_alert->>'whatsapps')::int, 0) = 0))::text as n",
+        "   and coalesce((failure_alert->>'emails')::int, 0) + coalesce((failure_alert->>'whatsapps')::int, 0) + coalesce((failure_alert->>'slack')::int, 0) = 0))::text as n",
       [window],
     ),
     db.query<{ name: string; last_error: string }>("select name, last_error from job_runs where last_error is not null order by name"),
@@ -204,6 +205,7 @@ export async function runOwnerAlerts(
   now: Date = new Date(),
   sendTemplate: SendTemplate = (s) => sendWhatsAppTemplate(s),
   staff: Staff = clientConfig.staff,
+  postSlack: PostSlack | null = slackConfigured() ? (t) => postToSlack(t) : null,
 ): Promise<OwnerAlertsResult> {
   const alerts = decideAlerts(await loadConditions(db), clientConfig.businessName, now);
   const { emails, phones } = ownerRecipients(staff);
@@ -242,8 +244,16 @@ export async function runOwnerAlerts(
         errors.push(`whatsapp ${to}: ${(error as Error).message}`);
       }
     }
-    if (!emails.length && !phones.length) {
-      errors.push("nobody to alert: no staff WhatsApp number (or staff email with email sending) in client/config.ts, and no OPERATOR_ALERT_* set");
+    // The team's Slack channel gets every owner alert, alongside whoever else is told.
+    if (postSlack) {
+      const r = await postSlack(`${alert.subject}
+
+${alert.detail}`);
+      if (r.ok) delivered = true;
+      else errors.push(`slack: ${r.error}`);
+    }
+    if (!emails.length && !phones.length && !postSlack) {
+      errors.push("nobody to alert: no Slack webhook, no staff WhatsApp number (or staff email with email sending) in client/config.ts, and no OPERATOR_ALERT_* set");
     }
 
     // Sent if anyone got it; the errors of a channel that failed are kept either way.

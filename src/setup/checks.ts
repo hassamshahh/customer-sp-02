@@ -1,5 +1,6 @@
 import type { ClientConfig } from "../config/client.ts";
 import type { Env } from "../config/env.ts";
+import { SLACK_WEBHOOK_PATTERN } from "../alerts/slack.ts";
 import { COD_TEMPLATE, OWNER_ALERT_TEMPLATE, WHATSAPP_ALERT_TEMPLATE } from "../config/notifications.ts";
 
 // What `npm run setup` checks before touching anything: which environment variables this client's
@@ -64,6 +65,18 @@ export function envChecks(e: Env, c: ClientConfig): Check[] {
   }
 
   const sendsEmail = Boolean((e.RESEND_API_KEY || e.POSTMARK_SERVER_TOKEN) && e.EMAIL_FROM_ADDRESS);
+  if (e.SLACK_WEBHOOK_URL && !SLACK_WEBHOOK_PATTERN.test(e.SLACK_WEBHOOK_URL)) {
+    out.push({ level: "error", message: "SLACK_WEBHOOK_URL must be a Slack Incoming Webhook (https://hooks.slack.com/services/…)." });
+  }
+  // A handoff nobody hears about is not a handoff (invariant 7).
+  if (!e.SLACK_WEBHOOK_URL && !c.staff.some((s) => s.whatsapp) && !(sendsEmail && c.staff.some((s) => s.email))) {
+    out.push({
+      level: "error",
+      message:
+        "Handoff alerts (a customer needs a person) can reach nobody: set SLACK_WEBHOOK_URL for the team's channel, " +
+        "give a staff member a WhatsApp number in client/config.ts, or set up email sending for the staff emails.",
+    });
+  }
   if (!sendsEmail && c.staff.some((s) => s.email)) {
     out.push({ level: "warning", message: "Staff have email addresses but email sending is not set up, so they get no email alerts." });
   }
@@ -78,24 +91,25 @@ export function envChecks(e: Env, c: ClientConfig): Check[] {
     out.push({
       level: "error",
       message:
-        "Owner alerts (something broke) can reach nobody: give a staff member a WhatsApp number in client/config.ts, " +
-        "or set OPERATOR_ALERT_WHATSAPP, or OPERATOR_ALERT_EMAIL with email sending.",
+        "Owner alerts (something broke) can reach nobody: set SLACK_WEBHOOK_URL, give a staff member a WhatsApp number " +
+        "in client/config.ts, or set OPERATOR_ALERT_WHATSAPP, or OPERATOR_ALERT_EMAIL with email sending.",
     });
   } else if (e.OPERATOR_ALERT_EMAIL && !sendsEmail) {
     out.push({
       level: "warning",
-      message: `OPERATOR_ALERT_EMAIL is set but email sending is not, so owner alerts go to ${owner === "operator" ? "OPERATOR_ALERT_WHATSAPP" : "the client's staff"}.`,
+      message: `OPERATOR_ALERT_EMAIL is set but email sending is not, so owner alerts go to ${owner === "operator" ? "OPERATOR_ALERT_WHATSAPP" : owner === "staff" ? "the client's staff" : "Slack only"}.`,
     });
   }
   return out;
 }
 
 // Who gets owner alerts: mirrors ownerRecipients() in alerts/owner.ts.
-export function ownerAlertsGoTo(e: Partial<Env>, c: ClientConfig): "operator" | "staff" | "nobody" {
+// Slack, when set, gets every owner alert as well; it only decides the answer when nobody else is reachable.
+export function ownerAlertsGoTo(e: Partial<Env>, c: ClientConfig): "operator" | "staff" | "slack" | "nobody" {
   const sendsEmail = Boolean((e.RESEND_API_KEY || e.POSTMARK_SERVER_TOKEN) && e.EMAIL_FROM_ADDRESS);
   if (e.OPERATOR_ALERT_WHATSAPP || (e.OPERATOR_ALERT_EMAIL && sendsEmail)) return "operator";
   if (c.staff.some((s) => s.whatsapp) || (sendsEmail && c.staff.some((s) => s.email))) return "staff";
-  return "nobody";
+  return e.SLACK_WEBHOOK_URL ? "slack" : "nobody";
 }
 
 // Owner alerts go by WhatsApp to the operator's numbers, or to staff numbers when they are the

@@ -53,6 +53,9 @@ const EnvSchema = z.object({
   // WhatsApp number(s), comma-separated, for owner alerts (template maton_owner_alert).
   OPERATOR_ALERT_WHATSAPP: nonEmpty.optional(),
 
+  // Slack Incoming Webhook for the team's channel: staff handoff alerts and owner alerts.
+  SLACK_WEBHOOK_URL: nonEmpty.optional(),
+
   // The public URL of this deployment, used in staff-alert links to the settings page.
   SITE_URL: nonEmpty.optional(),
 });

@@ -30,7 +30,7 @@ import { createServer } from "../src/webhooks/server.ts";
 // ---------------------------------------------------------------------------------------------
 const DEMO_PORT = "55499"; // not the test suite's port, so both can run at once
 for (const key of Object.keys(process.env)) {
-  if (/^(DATABASE_URL|ANTHROPIC_|SHOPIFY_|WOOCOMMERCE_|TRIGGER_|WHATSAPP_|POSTMARK_|RESEND_|EMAIL_|ADMIN_|SESSION_|OPERATOR_|SITE_URL)/.test(key)) {
+  if (/^(DATABASE_URL|ANTHROPIC_|SLACK_|SHOPIFY_|WOOCOMMERCE_|TRIGGER_|WHATSAPP_|POSTMARK_|RESEND_|EMAIL_|ADMIN_|SESSION_|OPERATOR_|SITE_URL)/.test(key)) {
     delete process.env[key];
   }
 }

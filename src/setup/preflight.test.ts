@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Env } from "../config/env.ts";
 import { expectedSignature } from "../channels/whatsapp/signature.ts";
-import { checkLiveSite, checkTriggerEnv, checkWhatsAppAccount, jobEnvNames } from "./preflight.ts";
+import { checkLiveSite, checkSlackWebhook, checkTriggerEnv, checkWhatsAppAccount, jobEnvNames } from "./preflight.ts";
 
 type Route = (url: URL, init: RequestInit) => { status?: number; body: unknown } | undefined;
 
@@ -170,5 +170,23 @@ describe("checkLiveSite", () => {
       throw new Error("getaddrinfo ENOTFOUND");
     }) as unknown as typeof fetch;
     expect(text(await checkLiveSite(e, down))).toContain("does not answer");
+  });
+});
+
+describe("checkSlackWebhook", () => {
+  const e = { SLACK_WEBHOOK_URL: "https://hooks.slack.com/services/T0/B0/x" };
+  const slack = (status: number, body: string): typeof fetch => (async () => new Response(body, { status })) as unknown as typeof fetch;
+
+  it("confirms a live webhook without posting a message", async () => {
+    expect(levels(await checkSlackWebhook(e, slack(400, "no_text")))).toEqual(["ok"]);
+  });
+
+  it("fails a removed webhook or archived channel", async () => {
+    expect(text(await checkSlackWebhook(e, slack(404, "no_service")))).toContain("not working");
+    expect(text(await checkSlackWebhook(e, slack(410, "channel_is_archived")))).toContain("channel_is_archived");
+  });
+
+  it("checks nothing when Slack is not used", async () => {
+    expect(await checkSlackWebhook({}, slack(500, ""))).toEqual([]);
   });
 });
