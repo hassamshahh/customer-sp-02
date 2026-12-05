@@ -9,12 +9,19 @@ import { getPool } from "../db/client.ts";
 import { createApp, type Enqueuer, type WebhookConfig } from "./app.ts";
 import { createAdminApp } from "../admin/app.ts";
 import { AnthropicKnowledgeStructurer } from "../integrations/anthropic/knowledge-structurer.ts";
-import type { handleMessageTask } from "../jobs/tasks.ts";
+import type { handleMessageTask, handleSlackEventTask } from "../jobs/tasks.ts";
+import type { SlackEnqueuer } from "./slack.ts";
+import { liveSlack } from "../slack-inbox/inbox.ts";
+import { integrationChecks } from "../alerts/integrations.ts";
 
 // Queue one stored message. The idempotency key is the message id, so a webhook retried by the
 // vendor (or a double submit) never runs the same message twice.
 export const triggerEnqueuer: Enqueuer = async (messageId) => {
   await tasks.trigger<typeof handleMessageTask>("handle-message", { messageId }, { idempotencyKey: `message-${messageId}` });
+};
+
+export const triggerSlackEnqueuer: SlackEnqueuer = async (eventId) => {
+  await tasks.trigger<typeof handleSlackEventTask>("handle-slack-event", { eventId }, { idempotencyKey: `slack-${eventId}` });
 };
 
 // Only the channels this client uses need their secrets. An unused channel gets a value nothing
@@ -35,12 +42,21 @@ export function webhookConfigFromEnv(): WebhookConfig {
   };
 }
 
-export function createServer(deps: { enqueue?: Enqueuer } = {}): Hono {
+export function createServer(deps: { enqueue?: Enqueuer; enqueueSlack?: SlackEnqueuer } = {}): Hono {
   const db = getPool();
   // Fails loudly at startup if the queue key is missing: a webhook that cannot queue must not 2xx.
   required("TRIGGER_SECRET_KEY");
   const app = new Hono();
-  app.route("/", createApp({ db, enqueue: deps.enqueue ?? triggerEnqueuer, config: webhookConfigFromEnv() }));
+  app.route(
+    "/",
+    createApp({
+      db,
+      enqueue: deps.enqueue ?? triggerEnqueuer,
+      config: webhookConfigFromEnv(),
+      slack: { signingSecret: env().SLACK_SIGNING_SECRET ?? NEVER, enqueue: deps.enqueueSlack ?? triggerSlackEnqueuer, slack: liveSlack },
+      integrationChecks: integrationChecks(db),
+    }),
+  );
   app.route(
     "/",
     createAdminApp({

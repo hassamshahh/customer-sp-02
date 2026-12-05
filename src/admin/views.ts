@@ -2,7 +2,7 @@ import type { Article } from "../db/articles.ts";
 import type { ActivityRow } from "../db/repo.ts";
 import type { BusinessHours } from "../core/business-hours.ts";
 import type { Consent } from "../db/contacts.ts";
-import { MODULES, type ModuleName } from "../config/client.ts";
+import { MODULES, MODULE_LABELS, type ModuleName } from "../config/client.ts";
 import type { CartSettings, CodSettings } from "../db/settings.ts";
 import type { CartRow, OrderRow } from "../db/orders.ts";
 import type { JobRun } from "../db/job-runs.ts";
@@ -107,15 +107,6 @@ export function articlesView(articles: Article[], csrf: string, msg: string | nu
   return `${notice}<p style="color:#666">${approved} approved · ${articles.length} total. Only approved policies are used to answer customers.</p>${importForm}${list}`;
 }
 
-const MODULE_LABELS: Record<ModuleName, string> = {
-  orders: "Order lookup (Shopify)",
-  email: "Email channel",
-  cod: "COD order confirmation",
-  broadcasts: "Broadcasts (STOP/JOIN + marketing)",
-  carts: "Abandoned-cart reminders",
-  welcome_menu: "Welcome menu",
-  weekly_report: "Weekly email report",
-};
 
 export function settingsView(
   current: { mode: "shadow" | "autopilot"; modules: ModuleName[]; hours: BusinessHours | null },

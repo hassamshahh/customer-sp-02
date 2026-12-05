@@ -11,6 +11,8 @@ import type { Env } from "../config/env.ts";
 import { WHATSAPP_LIMITS } from "../config/channels.ts";
 import { expectedSignature } from "../channels/whatsapp/signature.ts";
 import type { Check } from "./checks.ts";
+import { slackSignature } from "../integrations/slack/verify.ts";
+import { SlackWebApi } from "../integrations/slack/client.ts";
 
 type Fetch = typeof fetch;
 type GraphError = { message?: string; code?: number; error_subcode?: number; error_user_msg?: string };
@@ -129,6 +131,7 @@ const NOT_NEEDED_BY_JOBS: ReadonlySet<keyof Env> = new Set<keyof Env>([
   "WHATSAPP_VERIFY_TOKEN",
   "WHATSAPP_APP_SECRET",
   "POSTMARK_INBOUND_WEBHOOK_TOKEN",
+  "SLACK_SIGNING_SECRET",
 ]);
 
 export function jobEnvNames(e: Env): (keyof Env)[] {
@@ -170,7 +173,10 @@ function isRedacted(value: string): boolean {
 // The deployed site (Vercel): answering, and holding the same webhook secrets as .env.
 // ---------------------------------------------------------------------------------------------
 
-export async function checkLiveSite(e: Pick<Env, "SITE_URL" | "WHATSAPP_VERIFY_TOKEN" | "WHATSAPP_APP_SECRET">, fetchImpl: Fetch = fetch): Promise<Check[]> {
+export async function checkLiveSite(
+  e: Pick<Env, "SITE_URL" | "WHATSAPP_VERIFY_TOKEN" | "WHATSAPP_APP_SECRET" | "SLACK_SIGNING_SECRET">,
+  fetchImpl: Fetch = fetch,
+): Promise<Check[]> {
   const base = (e.SITE_URL ?? "").replace(/\/+$/, "");
   const out: Check[] = [];
   const health = await getJson(fetchImpl, `${base}/health`);
@@ -205,7 +211,31 @@ export async function checkLiveSite(e: Pick<Env, "SITE_URL" | "WHATSAPP_VERIFY_T
     if (p.status === 200) out.push({ level: "ok", message: "the deployment has the same WHATSAPP_APP_SECRET" });
     else out.push({ level: "error", message: `the deployment refused a correctly signed WhatsApp event (HTTP ${p.status}): WHATSAPP_APP_SECRET in Vercel differs from .env, so every customer message would be refused.` });
   }
+
+  // Slack: a signed url_verification must come back with its challenge.
+  if (e.SLACK_SIGNING_SECRET) {
+    const body = JSON.stringify({ type: "url_verification", challenge: "preflight-slack" });
+    const ts = String(Math.floor(Date.now() / 1000));
+    const s = await getJson(fetchImpl, `${base}/webhooks/slack/events`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-slack-request-timestamp": ts, "x-slack-signature": slackSignature(body, ts, e.SLACK_SIGNING_SECRET) },
+      body,
+    });
+    if (s.status === 200 && s.body.challenge === "preflight-slack") out.push({ level: "ok", message: "the deployment has the same SLACK_SIGNING_SECRET" });
+    else out.push({ level: "error", message: `the deployment refused a correctly signed Slack request (HTTP ${s.status}): SLACK_SIGNING_SECRET in Vercel differs from .env, so Slack buttons and replies would be refused.` });
+  }
   return out;
+}
+
+// The Slack app's bot token works (auth.test), without posting anything.
+export async function checkSlackApp(e: Pick<Env, "SLACK_BOT_TOKEN">, fetchImpl: Fetch = fetch): Promise<Check[]> {
+  if (!e.SLACK_BOT_TOKEN) return [];
+  try {
+    const r = await new SlackWebApi(e.SLACK_BOT_TOKEN, fetchImpl).authTest();
+    return [{ level: "ok", message: `the Slack app is connected${r.team ? ` to ${r.team}` : ""}` }];
+  } catch (error) {
+    return [{ level: "error", message: `SLACK_BOT_TOKEN is not accepted by Slack (${(error as Error).message}). Reinstall the app to the workspace and copy the Bot User OAuth Token.` }];
+  }
 }
 
 // ---------------------------------------------------------------------------------------------

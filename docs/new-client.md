@@ -66,11 +66,33 @@ Create each on the client's own account (or one you transfer to them at handover
   temporary token on the API Setup page expires within a day.
 
   Also copy the app secret (App settings → Basic) and choose a verify token (any random string).
-- **Slack** (recommended for the team): in the client's Slack workspace, create an app at
-  api.slack.com/apps → **Incoming Webhooks** → on → **Add New Webhook to Workspace** → pick the
-  team's channel (e.g. `#support-handoffs`). Copy the URL into `SLACK_WEBHOOK_URL`. Every handoff
-  is posted there with the reason, the AI summary and a link; owner alerts too. The customer's own
-  message is never posted.
+- **Slack app** (the team's inbox; module `slack_inbox`). In the client's Slack workspace:
+  1. Create **private** channels limited to staff, e.g. `#support-inbox` (handoffs) and, if you want
+     every conversation visible, `#support-feed`. **Customer messages are shown in these channels**,
+     so keep them private and staff-only. A **clinic** must first confirm that patient messages in
+     Slack are acceptable for them (their privacy obligations); if not, don't enable `slack_inbox`.
+  2. api.slack.com/apps → **Create New App** → From scratch → the client's workspace.
+  3. **OAuth & Permissions** → Bot Token Scopes: `chat:write`, `channels:history`, `groups:history`,
+     `users:read` (and `commands` for the control panel). **Install to Workspace**, then copy the
+     **Bot User OAuth Token** (`xoxb-…`) into `SLACK_BOT_TOKEN`.
+  4. **Basic Information** → App Credentials → **Signing Secret** into `SLACK_SIGNING_SECRET`.
+  5. **Event Subscriptions** → on → Request URL `<SITE_URL>/webhooks/slack/events` (it must show
+     "Verified"; deploy first) → Subscribe to bot events: `message.channels`, `message.groups`,
+     `app_home_opened`.
+  6. **Interactivity & Shortcuts** → on → Request URL `<SITE_URL>/webhooks/slack/interactions`.
+  7. In each channel: `/invite @YourApp`. Copy the channel id (channel name → About → bottom) into
+     `client/config.ts`: `slackInbox: { channelId: "C…", mirrorAll: false }` (with `mirrorAll: true`,
+     also `feedChannelId`). Add `"slack_inbox"` to `modules`, and switch it on.
+
+  How the team uses it: each handed-off conversation gets one thread with the reason, the AI summary,
+  the recent transcript and buttons **Take over** (pauses the assistant until Resolve), **Send
+  suggestion** (review the AI's draft, then send it as yourself) and **Resolve**. Anything typed in the
+  thread is sent to the customer as a staff reply; start a message with `//` for a note to colleagues
+  that is not sent. Customer messages keep arriving in the thread. If WhatsApp's 24-hour window has
+  closed, the thread says so instead of failing silently.
+- **Slack alerts without the app** (simpler, one-way): api.slack.com/apps → **Incoming Webhooks** →
+  **Add New Webhook to Workspace** → pick the channel; copy the URL into `SLACK_WEBHOOK_URL`. Handoffs
+  are posted with the reason, the AI summary and a link; owner alerts too.
 - **Email alerts** (staff and owner alerts by email, and the weekly report): a Resend account with
   the client's domain verified (Resend → Domains → add the DNS records it shows), then an API key.
   Set `RESEND_API_KEY` and `EMAIL_FROM_ADDRESS` (e.g. `support@theirshop.com`, on that domain).

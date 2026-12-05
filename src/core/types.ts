@@ -139,3 +139,21 @@ export class PermanentImportError extends Error {
     this.name = "PermanentImportError";
   }
 }
+
+// ---------------------------------------------------------------------------------------------
+// Slack (the team's inbox and, from v1.1, the control panel). Implemented over Slack's Web API in
+// src/integrations/slack; a fake implements it in tests and the demo.
+// ---------------------------------------------------------------------------------------------
+export type SlackBlock = Record<string, unknown>;
+export type SlackView = Record<string, unknown>;
+
+export interface SlackApi {
+  postMessage(m: { channel: string; text: string; blocks?: SlackBlock[]; threadTs?: string }): Promise<{ channel: string; ts: string }>;
+  updateMessage(m: { channel: string; ts: string; text: string; blocks?: SlackBlock[] }): Promise<void>;
+  postEphemeral(m: { channel: string; user: string; text: string; blocks?: SlackBlock[] }): Promise<void>;
+  // Display name for audit rows and "taken over by" labels.
+  userName(userId: string): Promise<string>;
+  openView(triggerId: string, view: SlackView): Promise<void>;
+  publishHome(userId: string, view: SlackView): Promise<void>;
+  authTest(): Promise<{ team: string | null; botUserId: string | null }>;
+}

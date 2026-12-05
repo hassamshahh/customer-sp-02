@@ -68,8 +68,15 @@ export function envChecks(e: Env, c: ClientConfig): Check[] {
   if (e.SLACK_WEBHOOK_URL && !SLACK_WEBHOOK_PATTERN.test(e.SLACK_WEBHOOK_URL)) {
     out.push({ level: "error", message: "SLACK_WEBHOOK_URL must be a Slack Incoming Webhook (https://hooks.slack.com/services/…)." });
   }
+  // The Slack inbox needs its app credentials and the inbox channel.
+  const slackInbox = c.modules.includes("slack_inbox");
+  if (slackInbox) {
+    need(["SLACK_BOT_TOKEN", "SLACK_SIGNING_SECRET"], "The Slack inbox (module slack_inbox) needs the Slack app's bot token and signing secret");
+    if (!c.slackInbox) out.push({ level: "error", message: "The Slack inbox needs slackInbox.channelId in client/config.ts (the inbox channel's id)." });
+    if (e.SLACK_BOT_TOKEN && !e.SLACK_BOT_TOKEN.startsWith("xoxb-")) out.push({ level: "error", message: "SLACK_BOT_TOKEN must be the app's Bot User OAuth Token (xoxb-…)." });
+  }
   // A handoff nobody hears about is not a handoff (invariant 7).
-  if (!e.SLACK_WEBHOOK_URL && !c.staff.some((s) => s.whatsapp) && !(sendsEmail && c.staff.some((s) => s.email))) {
+  if (!(slackInbox && e.SLACK_BOT_TOKEN && c.slackInbox) && !e.SLACK_WEBHOOK_URL && !c.staff.some((s) => s.whatsapp) && !(sendsEmail && c.staff.some((s) => s.email))) {
     out.push({
       level: "error",
       message:
@@ -135,6 +142,10 @@ export function webhookAddresses(siteUrl: string, e: Env, c: ClientConfig): stri
   if (usesWhatsApp(e, c)) {
     lines.push(`Meta webhook:     ${base}/webhooks/whatsapp   verify token = WHATSAPP_VERIFY_TOKEN; subscribe to "messages"`);
     if (c.handoff === "coexistence") lines.push(`                  also subscribe to "smb_message_echoes" (coexistence handoff)`);
+  }
+  if (c.modules.includes("slack_inbox")) {
+    lines.push(`Slack events:     ${base}/webhooks/slack/events   (Event Subscriptions → Request URL)`);
+    lines.push(`Slack buttons:    ${base}/webhooks/slack/interactions   (Interactivity → Request URL)`);
   }
   if (usesEmailChannel(c)) {
     lines.push(`Postmark inbound: ${base}/webhooks/email/<POSTMARK_INBOUND_WEBHOOK_TOKEN>`);

@@ -6,8 +6,20 @@
 import { z } from "zod";
 import { LANGUAGES } from "../core/types.ts";
 
-export const MODULES = ["orders", "email", "cod", "broadcasts", "carts", "welcome_menu", "weekly_report"] as const;
+export const MODULES = ["orders", "email", "cod", "broadcasts", "carts", "welcome_menu", "weekly_report", "slack_inbox"] as const;
 export type ModuleName = (typeof MODULES)[number];
+
+// How each module is named to the client (Slack App Home, settings).
+export const MODULE_LABELS: Record<ModuleName, string> = {
+  orders: "Order lookup (Shopify)",
+  email: "Email channel",
+  cod: "COD order confirmation",
+  broadcasts: "Broadcasts (STOP/JOIN + marketing)",
+  carts: "Abandoned-cart reminders",
+  welcome_menu: "Welcome menu",
+  weekly_report: "Weekly email report",
+  slack_inbox: "Slack inbox (handle conversations in Slack)",
+};
 
 const StaffContact = z.object({
   name: z.string().trim().min(1),
@@ -15,6 +27,9 @@ const StaffContact = z.object({
   whatsapp: z.string().trim().min(1).optional(),
   email: z.string().trim().email().optional(),
 }).refine((c) => c.whatsapp || c.email, { message: "each staff contact needs a whatsapp number or an email" });
+
+// A Slack channel id (C… public, G… private, as shown in the channel details), not its #name.
+const SlackChannelId = z.string().trim().regex(/^[CG][A-Z0-9]{6,}$/, "a Slack channel id like C0123ABCD, not the #name");
 
 export const ClientConfigSchema = z.object({
   // Shown to no customer; used in staff alerts, the weekly report and the settings page.
@@ -35,6 +50,18 @@ export const ClientConfigSchema = z.object({
 
   // The modules this deployment is built with. Whether each is *switched on* is a runtime setting.
   modules: z.array(z.enum(MODULES)).default([]),
+
+  // Slack inbox (module slack_inbox): handed-off conversations get a thread in channelId with
+  // Take over / Send suggestion / Resolve, and staff replies in the thread go to the customer.
+  // mirrorAll: every conversation also gets a live thread in feedChannelId.
+  slackInbox: z
+    .object({
+      channelId: SlackChannelId,
+      mirrorAll: z.boolean().default(false),
+      feedChannelId: SlackChannelId.optional(),
+    })
+    .refine((s) => !s.mirrorAll || s.feedChannelId, { message: "mirrorAll needs feedChannelId" })
+    .optional(),
 });
 
 export type ClientConfig = z.infer<typeof ClientConfigSchema>;

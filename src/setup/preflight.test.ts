@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { Env } from "../config/env.ts";
 import { expectedSignature } from "../channels/whatsapp/signature.ts";
-import { checkLiveSite, checkSlackWebhook, checkTriggerEnv, checkWhatsAppAccount, jobEnvNames } from "./preflight.ts";
+import { checkLiveSite, checkSlackApp, checkSlackWebhook, checkTriggerEnv, checkWhatsAppAccount, jobEnvNames } from "./preflight.ts";
+import { slackSignature } from "../integrations/slack/verify.ts";
 
 type Route = (url: URL, init: RequestInit) => { status?: number; body: unknown } | undefined;
 
@@ -188,5 +189,28 @@ describe("checkSlackWebhook", () => {
 
   it("checks nothing when Slack is not used", async () => {
     expect(await checkSlackWebhook({}, slack(500, ""))).toEqual([]);
+  });
+});
+
+describe("Slack app checks", () => {
+  it("confirms the bot token with auth.test", async () => {
+    const ok = (async () => new Response(JSON.stringify({ ok: true, team: "Zari" }), { status: 200 })) as unknown as typeof fetch;
+    expect(text(await checkSlackApp({ SLACK_BOT_TOKEN: "xoxb-1" }, ok))).toContain("connected to Zari");
+    const bad = (async () => new Response(JSON.stringify({ ok: false, error: "invalid_auth" }), { status: 200 })) as unknown as typeof fetch;
+    expect(levels(await checkSlackApp({ SLACK_BOT_TOKEN: "xoxb-1" }, bad))).toEqual(["error"]);
+  });
+
+  it("checks the deployment holds the same Slack signing secret", async () => {
+    const e = { SITE_URL: "https://shop.example", SLACK_SIGNING_SECRET: "sign" };
+    const site = (secret: string): typeof fetch =>
+      (async (input: RequestInfo | URL, init: RequestInit = {}) => {
+        const u = new URL(String(input));
+        if (u.pathname === "/health") return new Response("{}", { status: 200 });
+        const h = init.headers as Record<string, string>;
+        const good = h["x-slack-signature"] === slackSignature(String(init.body), h["x-slack-request-timestamp"]!, secret);
+        return good ? new Response(JSON.stringify({ challenge: JSON.parse(String(init.body)).challenge }), { status: 200 }) : new Response("no", { status: 401 });
+      }) as unknown as typeof fetch;
+    expect(levels(await checkLiveSite(e, site("sign")))).toEqual(["ok", "ok"]);
+    expect(text(await checkLiveSite(e, site("other")))).toContain("SLACK_SIGNING_SECRET in Vercel differs");
   });
 });

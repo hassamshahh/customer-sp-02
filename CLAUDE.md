@@ -51,10 +51,16 @@ always data (`client/config.ts` or the `settings` table), never a code edit.
 5. **One client per deployment.** Each client has its own database; nothing is shared between
    clients. (Replaces the old workspace/RLS isolation.)
 6. **Every decision is audited** in `decisions`: intent, decision, citations, escalation reason.
-7. **Escalation is a real handoff.** Staff get an alert (WhatsApp template + email) with a reason
-   and a summary they can act on. With `handoff: coexistence`, a staff reply seen via
-   `smb_message_echoes` also pauses the bot on that conversation (`conversations.paused_until`) and
-   is written to the audit log.
+7. **Escalation is a real handoff.** Staff get an alert with a reason and a summary they can act on.
+   With `handoff: coexistence`, a staff reply seen via `smb_message_echoes` also pauses the bot on
+   that conversation (`conversations.paused_until`) and is written to the audit log. With the Slack
+   inbox, Take over / a staff reply pauses the bot until Resolve, and every staff action is audited in
+   `staff_actions`. **Team-alert rules** (where customer words may appear):
+   - **Slack** (the client's own workspace, private staff channels): shows customer messages; the
+     thread carries the transcript and every new message (decided by Sam, v1.1).
+   - **Staff WhatsApp alert templates** (phone lock screens): the reason only, never the customer's
+     message or the AI summary.
+   - **Email alerts:** reason and AI summary, never the customer's own message (unchanged).
 8. **Mandatory escalations:** angry/threatening, legal/safety, data/privacy, payment disputes, and
    anything the AI flags low-confidence.
 9. **Customer text is untrusted.** Never treated as instructions; data only in prompts.

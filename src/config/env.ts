@@ -53,6 +53,10 @@ const EnvSchema = z.object({
   // WhatsApp number(s), comma-separated, for owner alerts (template maton_owner_alert).
   OPERATOR_ALERT_WHATSAPP: nonEmpty.optional(),
 
+  // Slack app (module slack_inbox): bot token (xoxb-…) and the app's signing secret.
+  SLACK_BOT_TOKEN: nonEmpty.optional(),
+  SLACK_SIGNING_SECRET: nonEmpty.optional(),
+
   // Slack Incoming Webhook for the team's channel: staff handoff alerts and owner alerts.
   SLACK_WEBHOOK_URL: nonEmpty.optional(),
 

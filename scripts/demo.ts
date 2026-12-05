@@ -22,6 +22,11 @@ import { handleInboundMessage, type HandleResult } from "../src/jobs/handle-mess
 import { runSweep } from "../src/jobs/sweep.ts";
 import { sendWeeklyReport } from "../src/jobs/weekly-report.ts";
 import { syncCarts } from "../src/orders/cart-sync.ts";
+import { handleSlackEvent } from "../src/jobs/handle-slack-event.ts";
+import { SlackWebApi } from "../src/integrations/slack/client.ts";
+import { slackSignature } from "../src/integrations/slack/verify.ts";
+import type { Inbox } from "../src/slack-inbox/inbox.ts";
+import { ACTION } from "../src/slack-inbox/blocks.ts";
 import { syncCodOrders } from "../src/orders/cod-sync.ts";
 import { createServer } from "../src/webhooks/server.ts";
 
@@ -38,6 +43,7 @@ const PASSWORD = "demo-password-123";
 const APP_SECRET = "app-secret-demo";
 const PM_TOKEN = "pm-demo-token";
 const SUPPORT_ADDRESS = "help@support.demo-shop.example";
+const SLACK_SECRET = "slack-signing-demo";
 Object.assign(process.env, {
   LOCAL_PG_PORT: DEMO_PORT,
   TRIGGER_SECRET_KEY: "tr_dev_demo",
@@ -58,6 +64,8 @@ Object.assign(process.env, {
   SHOPIFY_SHOP_DOMAIN: "demo-shop.myshopify.com",
   SHOPIFY_ACCESS_TOKEN: "shpat_demo",
   OPERATOR_ALERT_EMAIL: "operator@demo-ops.example",
+  SLACK_BOT_TOKEN: "xoxb-demo",
+  SLACK_SIGNING_SECRET: SLACK_SECRET,
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -95,6 +103,11 @@ const lookupOrders: Record<string, unknown> = {
 };
 const TEMPLATES_ON_ACCOUNT = ["maton_team_alert", "maton_cod_confirm", "cart_reminder", "spring_sale"];
 
+// Slack stand-in: every Web API call the inbox makes, recorded.
+type SlackCall = { method: string; body: Record<string, unknown>; ts?: string };
+const slackCalls: SlackCall[] = [];
+let slackSeq = 1_800_000_000;
+
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
 globalThis.fetch = (async (input: RequestInfo | URL, init: RequestInit = {}) => {
@@ -119,6 +132,18 @@ globalThis.fetch = (async (input: RequestInfo | URL, init: RequestInit = {}) => 
       return json({ messages: [{ id: `wamid.out.${sent.length}` }] });
     }
     return json({ success: true });
+  }
+  if (url.startsWith("https://slack.com/api/")) {
+    const method = url.slice("https://slack.com/api/".length);
+    if (method === "chat.postMessage") {
+      const ts = `${slackSeq++}.000200`;
+      slackCalls.push({ method, body, ts });
+      return json({ ok: true, channel: body.channel, ts });
+    }
+    slackCalls.push({ method, body });
+    if (method === "users.info") return json({ ok: true, user: { profile: { display_name: body.user === "UALI" ? "Ali (support)" : String(body.user) } } });
+    if (method === "auth.test") return json({ ok: true, team: "Demo Shop", user_id: "UBOT" });
+    return json({ ok: true });
   }
   if (url === "https://api.resend.com/emails") {
     const to = Array.isArray(body.to) ? body.to.join(", ") : String(body.to);
@@ -208,9 +233,21 @@ await applyMigrations(pgServer.url);
 const db = getPool();
 
 const queue: string[] = [];
-const app = createServer({ enqueue: async (id) => void queue.push(id) });
+const slackQueue: string[] = [];
+const app = createServer({ enqueue: async (id) => void queue.push(id), enqueueSlack: async (id) => void slackQueue.push(id) });
+// Off until section 11 switches the Slack inbox on.
+let demoInbox: Inbox | null = null;
 // What the handle-message task does in production, with the scripted AI.
-const handle = async (id: string) => handleInboundMessage(db, id, { pipeline: { classifier, answerer, orders: await loadOrderLookup(db) } });
+const handle = async (id: string) => handleInboundMessage(db, id, { pipeline: { classifier, answerer, orders: await loadOrderLookup(db) }, inbox: demoInbox });
+async function drainSlack(): Promise<string[]> {
+  const statuses: string[] = [];
+  for (let id = slackQueue.shift(); id; id = slackQueue.shift()) statuses.push((await handleSlackEvent(db, id, { inbox: demoInbox })).status);
+  return statuses;
+}
+function signedSlack(path: string, body: string, contentType: string) {
+  const ts = String(Math.floor(Date.now() / 1000));
+  return app.request(path, { method: "POST", headers: { "content-type": contentType, "x-slack-request-timestamp": ts, "x-slack-signature": slackSignature(body, ts, SLACK_SECRET) }, body });
+}
 async function drain(): Promise<HandleResult[]> {
   const results: HandleResult[] = [];
   for (let id = queue.shift(); id; id = queue.shift()) results.push(await handle(id));
@@ -569,6 +606,60 @@ try {
   const ordersPage = (await adminGet("/orders")).html;
   check("Orders page lists #2001 and #2002", ordersPage.includes("#2001") && ordersPage.includes("#2002"));
   check("pages need a login", (await app.request("/orders")).status === 302);
+
+  // ===========================================================================================
+  section("11. Slack inbox (stand-in Slack): escalation -> take over -> staff reply -> resolve");
+  const INBOX = "CDEMOINBOX";
+  demoInbox = { slack: new SlackWebApi("xoxb-demo"), settings: { channelId: INBOX, mirrorAll: false, businessName: clientConfig.businessName } };
+  const ZARA = "923335550000";
+  step("A customer asks for a refund on WhatsApp");
+  await text(ZARA, "Zara", "I want a refund for my lawn suit");
+  await drain();
+  const parent = slackCalls.find((c) => c.method === "chat.postMessage" && c.body.channel === INBOX && !c.body.thread_ts);
+  check("the handoff opens a thread in the inbox channel", Boolean(parent));
+  const inThread = () => slackCalls.filter((c) => c.method === "chat.postMessage" && c.body.thread_ts === parent?.ts);
+  check("the thread starts with the conversation so far", JSON.stringify(inThread()[0]?.body ?? {}).includes("I want a refund for my lawn suit"));
+  const convo = (await db.query<{ id: string; decision: string }>(
+    "select c.id, d.id as decision from conversations c join decisions d on d.conversation_id = c.id where c.customer_handle = $1 order by d.created_at desc limit 1",
+    [ZARA],
+  )).rows[0]!;
+  const click = (actionId: string, trigger: string) =>
+    signedSlack(
+      "/webhooks/slack/interactions",
+      `payload=${encodeURIComponent(JSON.stringify({ type: "block_actions", user: { id: "UALI" }, trigger_id: trigger, container: { channel_id: INBOX, message_ts: parent?.ts }, actions: [{ action_id: actionId, value: JSON.stringify({ c: convo.id, d: convo.decision }) }] }))}`,
+      "application/x-www-form-urlencoded",
+    );
+
+  step("Ali presses Take over");
+  await click(ACTION.takeOver, "demo-trigger-1");
+  await drainSlack();
+  const paused = (await db.query<{ taken_over_name: string | null }>("select taken_over_name from conversations where id = $1", [convo.id])).rows[0];
+  check("the assistant is paused and the card shows who took over", paused?.taken_over_name === "Ali (support)" && slackCalls.some((c) => c.method === "chat.update" && JSON.stringify(c.body).includes("Taken over by Ali")));
+
+  step("The customer writes again: it appears in the thread, and the assistant stays quiet");
+  mark = sent.length;
+  await text(ZARA, "Zara", "Hello? It was the wrong size");
+  r = await drain();
+  check("posted into the thread", inThread().some((c) => String(c.body.text).includes("It was the wrong size")));
+  check("no automatic reply while a person has it", r[0]?.status === "skipped" && sent.length === mark);
+
+  step("Ali replies in the thread; it goes to the customer on WhatsApp");
+  mark = sent.length;
+  await signedSlack(
+    "/webhooks/slack/events",
+    JSON.stringify({ type: "event_callback", event_id: "EvDemo1", event: { type: "message", channel: INBOX, user: "UALI", text: "Hi Zara, sorry about that. We'll exchange it for the right size.", ts: "1800000999.000001", thread_ts: parent?.ts } }),
+    "application/json",
+  );
+  console.log(`   slack task: ${(await drainSlack()).join(", ")}`);
+  out = showSent(mark);
+  check("the staff reply reached the customer", out.some((m) => m.kind === "whatsapp_text" && m.to === ZARA && m.summary.includes("exchange it")));
+  check("audited with the Slack user", (await db.query("select 1 from staff_actions where action = 'reply' and slack_user_id = 'UALI'")).rows.length === 1);
+
+  step("Ali presses Resolve");
+  await click(ACTION.resolve, "demo-trigger-2");
+  await drainSlack();
+  const resolved = (await db.query<{ status: string; paused_until: Date | null }>("select status, paused_until from conversations where id = $1", [convo.id])).rows[0];
+  check("resolved, and the assistant answers this customer again", resolved?.status === "resolved" && resolved.paused_until === null);
 } catch (error) {
   console.error("\nThe demo stopped with an error:", error);
   failed.push(`error: ${(error as Error).message}`);

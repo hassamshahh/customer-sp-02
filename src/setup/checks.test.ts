@@ -146,3 +146,18 @@ describe("placeholderProblems", () => {
     expect(placeholderProblems(config({ businessName: "Zari Threads", staff: [{ name: "Ali", whatsapp: "+923001234567", email: "ali@zari.pk" }] }))).toEqual([]);
   });
 });
+
+describe("Slack inbox setup", () => {
+  const inboxConfig = (slackInbox?: object) => config({ modules: ["slack_inbox"], ...(slackInbox ? { slackInbox } : {}) });
+  it("needs the bot token, signing secret and inbox channel when the module is built in", () => {
+    const msgs = errors({ ...base, RESEND_API_KEY: "re", EMAIL_FROM_ADDRESS: "s@x.example" }, inboxConfig()).join(" ");
+    expect(msgs).toContain("SLACK_BOT_TOKEN");
+    expect(msgs).toContain("slackInbox.channelId");
+    expect(errors({ ...base, SLACK_BOT_TOKEN: "xoxp-user", SLACK_SIGNING_SECRET: "s" }, inboxConfig({ channelId: "C0123ABCD" })).join(" ")).toContain("xoxb-");
+  });
+  it("counts the Slack inbox as reaching staff, and prints the Slack request URLs", () => {
+    const e = { ...base, SLACK_BOT_TOKEN: "xoxb-1", SLACK_SIGNING_SECRET: "s" };
+    expect(errors(e, inboxConfig({ channelId: "C0123ABCD" })).join(" ")).not.toContain("Handoff alerts");
+    expect(webhookAddresses("https://x.example", e, inboxConfig({ channelId: "C0123ABCD" })).join("\n")).toContain("/webhooks/slack/interactions");
+  });
+});

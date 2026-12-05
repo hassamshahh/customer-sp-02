@@ -7,7 +7,8 @@ import { parseStaffEchoes } from "../channels/whatsapp/echoes.ts";
 import { parseInboundEmail, postmarkInboundSchema } from "../channels/email/inbound.ts";
 import { ensureConversation, insertInboundMessage, markProviderDeliveryFailed, recordStaffEcho, type Channel } from "../db/repo.ts";
 import { WHATSAPP_LIMITS } from "../config/channels.ts";
-import { healthReport, runHealthChecks } from "../alerts/health.ts";
+import { healthReport, runHealthChecks, type IntegrationChecks } from "../alerts/health.ts";
+import { mountSlackRoutes, type SlackRouteDeps } from "./slack.ts";
 
 // Enqueue one stored inbound message for processing. In production this triggers the Trigger.dev
 // task; in tests it is an inline spy. The webhook answers 2xx only after the message is stored
@@ -30,6 +31,10 @@ export type WebhookDeps = {
   db: pg.Pool;
   enqueue: Enqueuer;
   config: WebhookConfig;
+  // Slack's webhooks (events, interactivity). Absent: the routes do not exist.
+  slack?: Omit<SlackRouteDeps, "db">;
+  // Extra /health checks for connections this deployment uses (Slack, CRM).
+  integrationChecks?: IntegrationChecks;
 };
 
 function constantTimeEqual(a: string, b: string): boolean {
@@ -45,7 +50,7 @@ export function createApp(deps: WebhookDeps): Hono {
 
   // Polled by an outside uptime monitor: database reachable, and background jobs still running.
   app.get("/health", async (c) => {
-    const report = healthReport(await runHealthChecks(db));
+    const report = healthReport(await runHealthChecks(db, deps.integrationChecks));
     return c.json(report.body, report.status, { "Cache-Control": "no-store" });
   });
 
@@ -157,6 +162,8 @@ export function createApp(deps: WebhookDeps): Hono {
     if (!duplicate) await enqueue(messageId);
     return c.json({ ok: true, enqueued: duplicate ? 0 : 1 });
   });
+
+  if (deps.slack) mountSlackRoutes(app, { db, ...deps.slack });
 
   return app;
 }

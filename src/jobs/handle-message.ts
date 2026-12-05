@@ -9,16 +9,42 @@ import { loadOrderLookup } from "../integrations/orders.ts";
 import { dispatchPendingOutbound, liveSenders, type Senders } from "../channels/dispatch.ts";
 import { alertRecord, notifyStaffOfHandoff, reachedStaff, type NotifyDeps, type NotifyResult } from "../alerts/notify-staff.ts";
 import { alertFailedDeliveries } from "../alerts/failed-delivery.ts";
+import { getMessage } from "../db/repo.ts";
+import { activeInbox, mirrorMessages, postHandoff, type Inbox } from "../slack-inbox/inbox.ts";
 
 export type HandleDeps = {
   pipeline?: PipelineDeps;
   senders?: Senders;
   notify?: NotifyDeps | null; // null disables staff alerts (tests); undefined uses the real one.
+  // The Slack inbox: null turns it off, undefined uses the real one when the module is on and configured.
+  inbox?: Inbox | null;
 };
 
 // alerted: at least one staff member was actually told (not merely "an alert was attempted").
 // staffAlert: what the alert achieved, also stored in decisions.staff_alert.
 export type HandleResult = ProcessResult & { dispatched?: number; alerted?: boolean; staffAlert?: NotifyResult | null };
+
+// Slack is how the team follows conversations, but it must never block or fail a customer reply.
+async function slackSafely(what: string, fn: () => Promise<unknown>): Promise<string | null> {
+  try {
+    await fn();
+    return null;
+  } catch (error) {
+    const message = `slack ${what}: ${(error as Error).message}`;
+    console.error("[handle-message]", message);
+    return message;
+  }
+}
+
+async function inboxFor(db: pg.Pool, given: Inbox | null | undefined): Promise<Inbox | null> {
+  if (given !== undefined) return given;
+  try {
+    return await activeInbox(db, undefined);
+  } catch (error) {
+    console.error("[handle-message] slack inbox unavailable:", (error as Error).message);
+    return null;
+  }
+}
 
 async function orderLookup(db: pg.Pool): Promise<PipelineDeps["orders"]> {
   try {
@@ -35,6 +61,19 @@ export async function handleInboundMessage(db: pg.Pool, messageId: string, deps:
   // In production (no injected pipeline) build the real deps, wiring the order lookup only when the
   // orders module is on and Shopify is configured.
   const pipeline: PipelineDeps = deps.pipeline ?? { ...liveModels(), orders: await orderLookup(db) };
+
+  // The team sees what customers write: the new message goes into the conversation's Slack threads
+  // first, so it shows even while a person has taken the conversation over (and the bot stays quiet).
+  const inbox = await inboxFor(db, deps.inbox);
+  const slackErrors: string[] = [];
+  if (inbox) {
+    const message = await getMessage(db, messageId);
+    if (message?.direction === "inbound") {
+      const err = await slackSafely("mirror", () => mirrorMessages(db, inbox, message.conversation_id, [messageId]));
+      if (err) slackErrors.push(err);
+    }
+  }
+
   const result = await processInboundMessage(db, messageId, pipeline);
   if (result.status !== "processed") return result;
 
@@ -45,10 +84,19 @@ export async function handleInboundMessage(db: pg.Pool, messageId: string, deps:
   // A handoff (escalation, or a shadow-mode draft) alerts the client's staff, and what that alert
   // achieved is audited with the decision (invariant 6).
   let staffAlert: NotifyResult | null = null;
-  if (result.outcome.decision !== "auto_reply" && deps.notify !== null && !result.quiet) {
-    staffAlert = await notifyStaffOfHandoff(result.outcome, deps.notify ?? {});
+  const handoff = result.outcome.decision !== "auto_reply" && !result.quiet;
+  if (handoff && deps.notify !== null) staffAlert = await notifyStaffOfHandoff(result.outcome, deps.notify ?? {});
+  // With the Slack inbox, the handoff also opens (or continues) the conversation's thread.
+  if (handoff && inbox) {
+    const err = await slackSafely("handoff", () => postHandoff(db, inbox, { conversationId: result.conversationId, decisionId: result.recorded.decisionId }));
+    const base: NotifyResult = staffAlert ?? { emails: 0, whatsapps: 0, slack: 0, errors: [] };
+    staffAlert = { ...base, slack: base.slack + (err ? 0 : 1), errors: [...base.errors, ...slackErrors, ...(err ? [err] : [])] };
+  }
+  if (staffAlert) {
     await db.query("update decisions set staff_alert = $2 where id = $1", [result.recorded.decisionId, JSON.stringify(alertRecord(staffAlert))]);
   }
+  // Replies (the AI's, or the autopilot holding message) into the threads too.
+  if (inbox) await slackSafely("mirror replies", () => mirrorMessages(db, inbox, result.conversationId));
 
   // A reply the provider refused just now leaves the customer waiting on a person (invariant 7).
   if (deps.notify !== null && dispatched.some((d) => d.result === "failed")) {

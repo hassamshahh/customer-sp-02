@@ -29,6 +29,9 @@ describe("schema", () => {
       "messages",
       "owner_alerts",
       "settings",
+      "slack_events",
+      "slack_posts",
+      "staff_actions",
       "store_orders",
     ]);
   });

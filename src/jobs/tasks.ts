@@ -9,6 +9,7 @@ import { runOwnerAlerts } from "../alerts/owner.ts";
 import { syncCodOrders } from "../orders/cod-sync.ts";
 import { syncCarts } from "../orders/cart-sync.ts";
 import { handleInboundMessage } from "./handle-message.ts";
+import { handleSlackEvent } from "./handle-slack-event.ts";
 import { runSweep } from "./sweep.ts";
 import { sendWeeklyReport } from "./weekly-report.ts";
 
@@ -19,6 +20,14 @@ export const handleMessageTask = task({
   id: "handle-message",
   retry: { maxAttempts: 3, minTimeoutInMs: 2_000, maxTimeoutInMs: 30_000 },
   run: async (payload: { messageId: string }) => handleInboundMessage(getPool(), payload.messageId),
+});
+
+// One Slack event or interaction (staff reply in a thread, a button, a modal), queued by the Slack
+// webhook after it was stored. Retries are safe (see handle-slack-event).
+export const handleSlackEventTask = task({
+  id: "handle-slack-event",
+  retry: { maxAttempts: 3, minTimeoutInMs: 2_000, maxTimeoutInMs: 30_000 },
+  run: async (payload: { eventId: string }) => handleSlackEvent(getPool(), payload.eventId),
 });
 
 export const sweepTask = schedules.task({

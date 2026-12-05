@@ -13,7 +13,7 @@ import { clientConfig } from "../client/config.ts";
 import { env, type Env } from "../src/config/env.ts";
 import { applyMigrations } from "../src/db/migrate.ts";
 import { envChecks, placeholderProblems, templatesNeeded, usesWhatsApp, webhookAddresses, type Check } from "../src/setup/checks.ts";
-import { checkLiveSite, checkSlackWebhook, checkTriggerEnv, checkWhatsAppAccount } from "../src/setup/preflight.ts";
+import { checkLiveSite, checkSlackApp, checkSlackWebhook, checkTriggerEnv, checkWhatsAppAccount } from "../src/setup/preflight.ts";
 import { normaliseShopDomain } from "../src/integrations/shopify/client.ts";
 import { fetchRecentShopifyOrders } from "../src/integrations/shopify/orders.ts";
 import { fetchRecentWooOrders, wooCredentials } from "../src/integrations/woocommerce/client.ts";
@@ -90,8 +90,9 @@ async function main() {
     if (!account.some((c) => c.level === "error")) await whatsappTemplates(creds, e);
   }
 
-  if (e.SLACK_WEBHOOK_URL) {
+  if (e.SLACK_WEBHOOK_URL || e.SLACK_BOT_TOKEN) {
     console.log("\nSlack");
+    report(await checkSlackApp(e));
     report(await checkSlackWebhook(e));
   }
 
