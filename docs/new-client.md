@@ -3,10 +3,28 @@
 One deployment serves one business, on that business's own accounts. Do these steps in order.
 Allow about two hours, plus up to a day for Meta to review the WhatsApp templates.
 
-## 1. Copy the repo
+## 1. Create the client's repo (in the client's own GitHub)
 
-Make a new private repository from this one, named after the client. Nothing is shared between
-clients: each copy has its own database, accounts and secrets.
+The engine (this repo) is private and owned by Sam. Each client gets their **own** repository, in
+**their own** GitHub account or organisation, made from a tagged engine release. The client owns it,
+and all of their accounts and data. Nothing is shared between clients.
+
+1. The client creates a GitHub organisation (or uses theirs) and invites Sam as a member/collaborator.
+2. Sam creates an empty **private** repo there, e.g. `theirshop-support`, and fills it from a release:
+
+   ```bash
+   git clone --branch v1.1.0 git@github.com:<engine-owner>/customer-sp-02.git theirshop-support
+   cd theirshop-support
+   git checkout -b main
+   git remote rename origin upstream                      # the engine, for upgrades
+   git remote add origin git@github.com:<client-org>/theirshop-support.git
+   cat .engine-version                                     # must say the tag you cloned, e.g. v1.1.0
+   git push -u origin main
+   ```
+
+3. From now on, only `client/`, `.env*`, `.engine-version` and `README.md` change in this repo.
+   `npm run check:boundary` (also run in CI) fails if anything else differs from the engine release.
+   Fixes go into the engine, get released, and are merged in (see `UPGRADING.md`).
 
 ## 2. Fill in `client/config.ts`
 
@@ -195,8 +213,30 @@ Switch to **autopilot** only once the drafts in shadow mode look right.
 - **The settings page sign-in** locks an address out for 15 minutes after 10 wrong passwords.
 - **The Orders page**: the last COD and cart sync, and any problem they hit.
 
-## Moving the deployment to the client
+## Handover
 
-Each service is on the client's account, so handing over means transferring ownership in each
-dashboard and giving the client the settings page password. Then rotate the WhatsApp access token
-and the session secret, update the values in Vercel and Trigger.dev, and redeploy.
+**The client creates every account** (GitHub, Vercel, Trigger.dev, Supabase/Neon, Anthropic, Meta,
+Slack, Resend, HubSpot) in their own name and with their own billing, and **invites Sam**. Sam never
+creates accounts for the client and transfers them later.
+
+At handover, the client chooses one of:
+
+- **(a) Full handover.** Sam's access is removed everywhere (checklist below). The client, or another
+  developer they choose, runs upgrades from `UPGRADING.md`.
+- **(b) Maintenance retainer.** Sam stays a collaborator and keeps the deployment upgraded and
+  healthy. The client can remove Sam at any time with the same checklist; nothing stops working when
+  they do, because every account and secret is theirs.
+
+### Removing Sam's access (checklist)
+
+- [ ] GitHub: remove Sam from the organisation/repo (Settings → Collaborators / People).
+- [ ] Vercel: remove Sam from the team.
+- [ ] Trigger.dev: remove Sam from the organisation.
+- [ ] Supabase/Neon: remove Sam from the project; **reset the database password** and update
+      `DATABASE_URL` in Vercel and Trigger.dev.
+- [ ] Anthropic: remove Sam from the organisation; **rotate the API key**.
+- [ ] Meta Business: remove Sam from the business portfolio; **generate a new system-user token**.
+- [ ] Slack: remove Sam from the workspace; **rotate the bot token and signing secret** if Sam had them.
+- [ ] Resend / HubSpot / Google Cloud: remove Sam; rotate any keys Sam had.
+- [ ] Update every rotated value in `.env` (client's copy), Vercel and Trigger.dev, redeploy both, and
+      run `npm run setup -- --check` until it shows no ✗.

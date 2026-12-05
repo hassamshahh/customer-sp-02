@@ -1,0 +1,29 @@
+# Changelog
+
+Engine releases. Client repos record the release they run in `.engine-version` and upgrade by
+merging the next tag (see `UPGRADING.md`).
+
+## v1.1.0 (unreleased)
+
+Engine template and upgrade path, Slack inbox and control panel (the settings website is removed),
+HubSpot CRM sync, and industry packs (e-commerce refactored out of core, plus a clinic pack with
+appointments). See `UPGRADING.md` → "v1.1.0" for env vars, migrations, templates and settings.
+
+- Engine vs client repo: `.engine-version`, `npm run check:boundary` (in CI), placeholders in
+  `client/config.ts` that setup refuses to run with, `UPGRADING.md`, handover docs.
+
+## v1.0.0
+
+The first per-client release, ported from the frozen SaaS (`customer-sp-01`).
+
+- WhatsApp (Meta Cloud API) and email (Postmark inbound, Resend/Postmark outbound) channels; Hono
+  webhooks on Vercel verify signatures on the raw body, store, dedupe, and enqueue Trigger.dev jobs.
+- AI replies grounded in approved policy articles only, with citations validated in code; shadow and
+  autopilot modes; mandatory escalations (anger, legal/safety, privacy, payment disputes, money,
+  low confidence, prompt injection); every decision audited.
+- Live Shopify order lookup with identity matching; COD confirmation (Shopify/WooCommerce),
+  abandoned-cart reminders, broadcasts with STOP/JOIN consent, welcome menu, weekly report.
+- Staff handoff alerts by WhatsApp template, email and Slack incoming webhook; owner alerts;
+  failed-delivery alerts; message-flood guard; `/health` with database, background and processing.
+- Settings website (policies, settings, orders, broadcasts, activity) behind one admin password.
+- `npm run setup` with live preflight (Meta IDs and token, Trigger.dev env, deployed secrets).

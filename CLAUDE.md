@@ -4,11 +4,27 @@ Guidance for Claude Code in this repository.
 
 ## What this is
 
-A **reusable per-client** WhatsApp + email customer-support automation. Not a SaaS. You copy this
-repo for each client, fill in `client/config.ts` and a `.env`, import their policies, deploy it to
+A **reusable per-client** WhatsApp + email customer-support automation. Not a SaaS. Each client gets
+their own repo made from a tagged release of this engine (see "Engine vs client repo"), fills in `client/config.ts` and a `.env`, import their policies, deploy it to
 **their own** accounts (Vercel + Trigger.dev + Postgres), and hand it over. One deployment serves
 exactly one business. The predecessor SaaS is frozen in the separate `customer-sp-01` repo; code
 was ported from there.
+
+## Engine vs client repo
+
+This repo is the **engine**: private, owned by Sam, the only place engine code changes. Each client
+gets their own repo in their own GitHub account, made from a tagged engine release, with the engine
+as the `upstream` remote and the tag recorded in `.engine-version`.
+
+**The one rule:** a client repo differs from the engine only in `client/` (config + knowledge), its
+`.env*`, `.engine-version` and `README.md`. `src/`, `migrations/`, `scripts/`, `evals/`, `tests/` and
+everything else are never edited in a client repo. Fixes are made in the engine, released, and merged
+in (`UPGRADING.md`). `npm run check:boundary` enforces this in CI.
+
+**Claude Code: when `.engine-version` exists and there is an `upstream` remote, you are in a client
+repo. Refuse to edit anything outside `client/` there (and `.env*`/README.md when asked), even if asked;
+explain the rule and suggest making the change in the engine repo instead.** Per-client behaviour is
+always data (`client/config.ts` or the `settings` table), never a code edit.
 
 ## How it runs
 

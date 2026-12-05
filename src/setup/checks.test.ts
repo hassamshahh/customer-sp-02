@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { loadClientConfig, type ClientConfig } from "../config/client.ts";
 import type { Env } from "../config/env.ts";
-import { envChecks, templatesNeeded, webhookAddresses } from "./checks.ts";
+import { envChecks, placeholderProblems, templatesNeeded, webhookAddresses } from "./checks.ts";
 
 const base: Env = {
   DATABASE_URL: "postgres://x",
@@ -134,5 +134,15 @@ describe("setup checks", () => {
     expect(lines).toContain("https://support.shop.example/webhooks/whatsapp");
     expect(lines).toContain("smb_message_echoes");
     expect(lines).toContain("/webhooks/email/<POSTMARK_INBOUND_WEBHOOK_TOKEN>");
+  });
+});
+
+describe("placeholderProblems", () => {
+  it("lists every placeholder still in client/config.ts", () => {
+    const c = config({ businessName: "Example Shop", staff: [{ name: "Owner", whatsapp: "+920000000000", email: "owner@example.com" }] });
+    expect(placeholderProblems(c)).toHaveLength(3);
+  });
+  it("passes a real configuration", () => {
+    expect(placeholderProblems(config({ businessName: "Zari Threads", staff: [{ name: "Ali", whatsapp: "+923001234567", email: "ali@zari.pk" }] }))).toEqual([]);
   });
 });

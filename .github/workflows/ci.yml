@@ -18,3 +18,6 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
+      - run: npm run evals:check
+      # Passes in the engine; in a client repo it fails if anything outside client/ was edited.
+      - run: npm run check:boundary

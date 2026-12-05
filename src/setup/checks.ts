@@ -141,3 +141,18 @@ export function webhookAddresses(siteUrl: string, e: Env, c: ClientConfig): stri
   }
   return lines;
 }
+
+// The engine ships client/config.ts with obvious placeholders. Setup refuses to run until every one
+// is replaced, so a deployment never alerts "+920000000000" or names itself "Example Shop".
+export const PLACEHOLDER_BUSINESS_NAMES = ["Example Shop", "Example Clinic"];
+
+export function placeholderProblems(c: ClientConfig): string[] {
+  const out: string[] = [];
+  if (PLACEHOLDER_BUSINESS_NAMES.includes(c.businessName.trim())) out.push(`businessName is still the placeholder "${c.businessName}".`);
+  for (const s of c.staff) {
+    // A number whose digits after the country code are all zeros is a placeholder.
+    if (s.whatsapp && /^\+?\d{1,4}0{7,}$/.test(s.whatsapp.replace(/[\s-]/g, ""))) out.push(`staff "${s.name}" has the placeholder WhatsApp number ${s.whatsapp}.`);
+    if (s.email && /@example\.(com|org|net)$/i.test(s.email.trim())) out.push(`staff "${s.name}" has the placeholder email ${s.email}.`);
+  }
+  return out;
+}

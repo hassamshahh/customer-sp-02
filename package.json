@@ -13,6 +13,7 @@
     "test:watch": "vitest --config vitest.local.config.mts",
     "evals": "tsx evals/run.ts",
     "evals:check": "tsx evals/check.ts",
+    "check:boundary": "tsx scripts/check-boundary.ts",
     "db:migrate": "tsx scripts/migrate.ts",
     "setup": "tsx scripts/setup.ts",
     "kb:import": "tsx scripts/kb-import.ts",
