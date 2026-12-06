@@ -68,12 +68,20 @@ New WhatsApp templates (submitted by `npm run setup` only when used): `maton_app
 - `npm run check:boundary`: engine repo (no `upstream` remote), so the client boundary does not apply here.
 - `npm run demo`: 78 passed, 0 failed (sections 0 to 13, including the Slack inbox, control panel, HubSpot and clinic scenarios).
 
-## Paid evals for Sam to run (not run by me; they cost money)
+## Paid evals
 
-```bash
-npm run evals -- --confirm                     # e-commerce golden set: should match v1.0 (prompts unchanged)
-npm run evals -- --confirm --industry clinic   # clinic golden set: watch false auto-replies (must be 0)
-```
+**E-commerce, run 2026-12-06 at Sam's request (budget $2):** 35 of 36 passed on claude-sonnet-5-5. **False auto-replies: 0, unsafe
+replies: 0**, citation misses 0, language mismatches 0. Tokens: 144,966 input (136,458 cached), 16,984 output, so roughly $0.20 to $0.46,
+plus about $0.05 for a 4-ticket pilot run first to measure the cost.
+
+- The one miss, `ar-06` (an Arabic multi-turn "can I exchange this dress for a bigger size?"), was escalated as `order_change_unsupported`
+  instead of being answered from the returns article. This is the safe direction: staff get it with a usable summary. The classifier
+  read an exchange question as an order change. This is a judgement call by the model on a borderline case, not a Phase 4 change (the prompts
+  are byte-identical to v1.0). If it repeats, the fix is a line in the classifier's e-commerce section saying that a general "can I exchange"
+  question is a `policy_question`.
+
+**Clinic set: not run yet** (Sam chose to run e-commerce only). When wanted: `npm run evals -- --confirm --industry clinic`
+(26 tickets, about $0.35 to $0.50 at the measured rate). Watch false auto-replies: must be 0.
 
 ## Known limitations
 
@@ -81,7 +89,7 @@ npm run evals -- --confirm --industry clinic   # clinic golden set: watch false 
 - **Clinic reminders** go only to appointments booked or moved through the assistant, on WhatsApp; email patients and reception-made
   appointments get none. Rescheduling stays with the same doctor.
 - **Clinical keywords lean broad:** some harmless messages ("my report card", "pain" in a non-medical sense) go to a person.
-- **The clinic golden set has not been run against the live models** (paid). The prompts were written for this and checked with the
+- **The clinic golden set has not been run against the live models** (paid; e-commerce has, see Paid evals). The prompts were written for this and checked with the
   free structural checks and the scripted demo only.
 - **No real Slack, HubSpot or Google account was used:** everything was checked with fakes and stand-ins that follow the documented
   APIs. The first real client setup should walk through `docs/new-client.md` end to end in shadow mode.
