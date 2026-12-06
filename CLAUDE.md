@@ -160,4 +160,5 @@ npm run evals       # golden set; watch false auto-replies (must stay 0); costs 
 - [x] v1.1 3. CRM sync (`crm_sync`, HubSpot) in its own task after the audit; owner alert on permanent failure.
 - [x] v1.1 4. Industry packs: e-commerce moved out of core (prompts byte-identical).
 - [x] v1.1 5. Clinic pack: appointments on Google Calendar (invariant 10), emergency/clinical escalations, reminders (`appointment_reminders`).
+- [x] v1.1 6. Review package (`docs/REVIEW.md`), engine v1.1.0.
 - [ ] 8. First client.

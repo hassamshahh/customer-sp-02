@@ -3,7 +3,9 @@
 Engine releases. Client repos record the release they run in `.engine-version` and upgrade by
 merging the next tag (see `UPGRADING.md`).
 
-## v1.1.0 (unreleased)
+## v1.1.0
+
+Tagged by Sam after review of `feature/v1.1` (the branch records `.engine-version` = v1.1.0).
 
 Engine template and upgrade path, Slack inbox and control panel (the settings website is removed),
 HubSpot CRM sync, and industry packs (e-commerce refactored out of core, plus a clinic pack with

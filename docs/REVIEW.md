@@ -1,6 +1,7 @@
 # v1.1 review notes
 
-Working notes for Sam's review of `feature/v1.1`. Final version written in Phase 6.
+Sam's review package for `feature/v1.1` (engine v1.1.0). Nothing here is merged or tagged: review, run the paid evals
+below, then merge and tag `v1.1.0` yourself.
 
 ## Progress
 
@@ -10,7 +11,80 @@ Working notes for Sam's review of `feature/v1.1`. Final version written in Phase
 - [x] Phase 3: CRM sync
 - [x] Phase 4: industry packs refactor
 - [x] Phase 5: clinic pack
-- [ ] Phase 6: review package
+- [x] Phase 6: review package
+
+## Summary by phase
+
+| Phase | Commit | What changed |
+| --- | --- | --- |
+| 1 | 584fbb6 | Engine vs client repo: `.engine-version`, `npm run check:boundary` (in CI with `evals:check`), placeholder config that setup refuses, `CHANGELOG.md`, `UPGRADING.md`, handover docs. |
+| 2 | 1d51e88 | Slack inbox module (`slack_inbox`): a thread per handoff with the transcript, Take over / Send suggestion / Resolve, staff thread replies sent to the customer, every staff action in `staff_actions`. |
+| 2b | 76961c5 | Slack control panel (required): App Home, settings modals, policy approval in the admin channel, broadcasts with confirm, `/support` commands, admins only. Settings website, admin login and incoming-webhook alerts removed. |
+| 3 | 6bd0a25 | CRM sync (`crm_sync`, HubSpot): one note per audited decision, upsert by phone/email, tags from config, no transcript by default, its own task off the reply path. |
+| 4 | 22cd70d | Industry packs: e-commerce moved from core into `src/verticals/ecommerce/`, prompts byte-identical (snapshot test against v1.0). |
+| 5 | d4a389c | Clinic pack: fixed appointment offers and confirmed, idempotent, audited calendar writes (invariant 10), emergency and clinical escalations, reminders module, clinic golden set. |
+| 6 | (this) | This file, CLAUDE.md build status, CHANGELOG/UPGRADING v1.1.0, `.engine-version` = v1.1.0. |
+
+## Migrations (forward-only; run `npm run db:migrate` before deploying)
+
+| File | What it does |
+| --- | --- |
+| `0006_slack_inbox.sql` | `conversations`: Slack thread/feed ids, `taken_over_by`/`_name`; tables `slack_events` (unique event id), `slack_posts`, `staff_actions`; `messages.slack_source_ts`. |
+| `0007_slack_control_panel.sql` | Drops `login_failures`; `articles.slack_channel_id`/`slack_ts` (the review card of a draft). |
+| `0008_crm_sync.sql` | `conversations.crm_contact_id`; table `crm_syncs` (unique decision id). |
+| `0009_clinic.sql` | `messages.buttons`; tables `appointments` and `appointment_actions` (unique idempotency key). Empty for e-commerce clients. |
+
+## Env vars and config fields
+
+Env (all optional in the schema, required by setup/preflight when the feature is on; empty = not set):
+
+| Var | When | Notes |
+| --- | --- | --- |
+| `SLACK_BOT_TOKEN`, `SLACK_SIGNING_SECRET` | always (Slack is the control panel) | the client's own Slack app |
+| `HUBSPOT_ACCESS_TOKEN` | module `crm_sync` | private app token, contacts read/write |
+| `GOOGLE_SERVICE_ACCOUNT_EMAIL`, `GOOGLE_SERVICE_ACCOUNT_KEY` | `industry: "clinic"` | each calendar shared with the account |
+| removed: `ADMIN_PASSWORD_HASH`, `SESSION_SECRET`, `SLACK_WEBHOOK_URL` | | no longer read |
+
+`client/config.ts`:
+
+| Field | Default | Notes |
+| --- | --- | --- |
+| `industry` | `"ecommerce"` | `"ecommerce"` or `"clinic"`; modules must belong to the industry |
+| `slackAdminChannelId` | none (setup requires it) | private admin channel |
+| `slackAdmins` | `[]` (setup requires one) | Slack member ids allowed to change things |
+| `slackInbox` | absent | `{ channelId, mirrorAll: false, feedChannelId? }`, with `slack_inbox` |
+| `crm` | absent | `{ provider: "hubspot", sendTranscript: false, tagProperty: "support_tags", tags: [] }` |
+| `clinic` | absent (required for clinics) | `emergencyNumber`, `doctors[]`, `sharedCalendarId?`, `slotMinutes` 20, `bufferMinutes` 0, `minNoticeMinutes` 120, `bookingDays` 14, `offerHours` 24 |
+| modules | | new: `slack_inbox`, `crm_sync`, `appointment_reminders` |
+
+New WhatsApp templates (submitted by `npm run setup` only when used): `maton_appt_reminder_24h`, `maton_appt_reminder_2h`.
+
+## Final check outputs (on this branch, 2026-12-06)
+
+- `npm run typecheck`: clean.
+- `npm test`: 66 of 67 files, 932 of 933 tests pass. The one failure is `src/knowledge/undici-global-fetch.test.ts` (expects undici 8,
+  finds 7). It happens only on this machine's Node 26; CI and production run Node 24 (see Notes).
+- `npm run evals:check`: `OK ecommerce: 36 tickets (en 10, ur 9, roman_ur 10, ar 7)` and `OK clinic: 26 tickets (en 8, ur 6, roman_ur 6, ar 6)`.
+- `npm run check:boundary`: engine repo (no `upstream` remote), so the client boundary does not apply here.
+- `npm run demo`: 78 passed, 0 failed (sections 0 to 13, including the Slack inbox, control panel, HubSpot and clinic scenarios).
+
+## Paid evals for Sam to run (not run by me; they cost money)
+
+```bash
+npm run evals -- --confirm                     # e-commerce golden set: should match v1.0 (prompts unchanged)
+npm run evals -- --confirm --industry clinic   # clinic golden set: watch false auto-replies (must be 0)
+```
+
+## Known limitations
+
+- **Google slot race:** two patients tapping the same time in the same second could both be booked (no conditional insert on Google). See Phase 5.
+- **Clinic reminders** go only to appointments booked or moved through the assistant, on WhatsApp; email patients and reception-made
+  appointments get none. Rescheduling stays with the same doctor.
+- **Clinical keywords lean broad:** some harmless messages ("my report card", "pain" in a non-medical sense) go to a person.
+- **The clinic golden set has not been run against the live models** (paid). The prompts were written for this and checked with the
+  free structural checks and the scripted demo only.
+- **No real Slack, HubSpot or Google account was used:** everything was checked with fakes and stand-ins that follow the documented
+  APIs. The first real client setup should walk through `docs/new-client.md` end to end in shadow mode.
 
 ## Decisions I made
 
