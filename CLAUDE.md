@@ -80,7 +80,8 @@ src/db/           migrate.ts (runner) + query helpers (repo, settings, contacts,
 src/pipeline/     process-message.ts: per-message orchestration (unreadable, COD tap, STOP/JOIN,
                   welcome menu, then the AI).
 src/channels/     whatsapp/, email/ (verify, parse, send, templates) + dispatch (claim, send, settle).
-src/integrations/ shopify/ (lookup, recent orders, abandoned checkouts), woocommerce/, anthropic/.
+src/integrations/ shopify/ (lookup, recent orders, abandoned checkouts), woocommerce/, anthropic/, slack/, hubspot/.
+src/crm/          CRM sync (module crm_sync): payload (data minimisation), tags from config, the idempotent sync.
 src/orders/       COD + cart rules (pure) and their syncs; cod-tap answers COD buttons.
 src/outreach/     consent (STOP/JOIN) and broadcasts.
 src/alerts/       staff handoff alerts, owner alerts, /health checks.
@@ -139,4 +140,5 @@ npm run evals       # golden set; watch false auto-replies (must stay 0); costs 
       token, Trigger.dev env, deployed secrets), Node pinned to 24.
 - [x] v1.1 2. Slack inbox module (`slack_inbox`): handoff threads, take over, send suggestion, staff replies.
 - [x] v1.1 2b. Slack control panel; settings website, admin login and incoming-webhook alerts removed.
+- [x] v1.1 3. CRM sync (`crm_sync`, HubSpot) in its own task after the audit; owner alert on permanent failure.
 - [ ] 8. First client.

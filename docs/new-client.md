@@ -114,6 +114,17 @@ Create each on the client's own account (or one you transfer to them at handover
   owns, and Resend (or Postmark) for sending, with that domain verified.
 - **Store**: for Shopify, a custom app with **read_orders** only (no write scopes). For
   WooCommerce (COD only), a REST key with **Read** permission.
+- **HubSpot** (module `crm_sync`): in the client's HubSpot, Settings → Integrations → **Private apps**
+  → create one with scopes `crm.objects.contacts.read` and `crm.objects.contacts.write`; copy its
+  token into `HUBSPOT_ACCESS_TOKEN`. For tags, create a contact property of type *multiple
+  checkboxes* (internal name `support_tags`, or set `crm.tagProperty`) with the tag values, and list
+  the rules in `client/config.ts`, e.g.
+  `crm: { tags: [{ tag: "escalated", decision: "escalate" }, { tag: "new_customer", newContact: true }] }`.
+  Each audited decision becomes a note on the contact (found by phone or email, never duplicated):
+  channel, topic, outcome, reason, AI summary and the Slack thread link. The conversation text is
+  **not** sent unless `crm.sendTranscript: true`. Syncing runs in its own background task, so HubSpot
+  being slow or down never delays a reply; a refused token or missing scope raises an owner alert, and
+  the Home tab shows the last sync and the last error.
 
 ## 4. Fill in `.env`
 

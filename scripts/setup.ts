@@ -13,7 +13,7 @@ import { clientConfig } from "../client/config.ts";
 import { env, type Env } from "../src/config/env.ts";
 import { applyMigrations } from "../src/db/migrate.ts";
 import { envChecks, placeholderProblems, templatesNeeded, usesWhatsApp, webhookAddresses, type Check } from "../src/setup/checks.ts";
-import { checkLiveSite, checkSlackApp, checkTriggerEnv, checkWhatsAppAccount } from "../src/setup/preflight.ts";
+import { checkHubSpot, checkLiveSite, checkSlackApp, checkTriggerEnv, checkWhatsAppAccount } from "../src/setup/preflight.ts";
 import { normaliseShopDomain } from "../src/integrations/shopify/client.ts";
 import { fetchRecentShopifyOrders } from "../src/integrations/shopify/orders.ts";
 import { fetchRecentWooOrders, wooCredentials } from "../src/integrations/woocommerce/client.ts";
@@ -92,6 +92,11 @@ async function main() {
 
   console.log("\nSlack");
   report(await checkSlackApp(e));
+
+  if (clientConfig.modules.includes("crm_sync")) {
+    console.log("\nCRM (HubSpot)");
+    report(await checkHubSpot(e));
+  }
 
   console.log("\nDeployment");
   report(await checkLiveSite(e));

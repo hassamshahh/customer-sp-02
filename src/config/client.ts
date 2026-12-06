@@ -2,11 +2,11 @@
 // which modules exist, how handoff works) live in client/config.ts and are validated against this
 // at load. Things the client changes day to day (shadow/autopilot, business hours, welcome menu,
 // which modules are switched on) live in the `settings` table instead, edited from the settings
-// page — not here.
+// control panel in Slack — not here.
 import { z } from "zod";
 import { LANGUAGES } from "../core/types.ts";
 
-export const MODULES = ["orders", "email", "cod", "broadcasts", "carts", "welcome_menu", "weekly_report", "slack_inbox"] as const;
+export const MODULES = ["orders", "email", "cod", "broadcasts", "carts", "welcome_menu", "weekly_report", "slack_inbox", "crm_sync"] as const;
 export type ModuleName = (typeof MODULES)[number];
 
 // How each module is named to the client (Slack App Home, settings).
@@ -19,6 +19,7 @@ export const MODULE_LABELS: Record<ModuleName, string> = {
   welcome_menu: "Welcome menu",
   weekly_report: "Weekly email report",
   slack_inbox: "Slack inbox (handle conversations in Slack)",
+  crm_sync: "CRM sync (HubSpot)",
 };
 
 const StaffContact = z.object({
@@ -71,6 +72,29 @@ export const ClientConfigSchema = z.object({
   // Optional here so a half-filled config still loads; `npm run setup` refuses to run without them.
   slackAdminChannelId: SlackChannelId.optional(),
   slackAdmins: z.array(SlackUserId).default([]),
+
+  // CRM sync (module crm_sync). Only HubSpot is built. sendTranscript: also send the conversation
+  // text (off by default: name, contact details, intent, decision, reason label, AI summary and the
+  // Slack link only). tagProperty: the HubSpot contact property (multiple checkboxes) tags go in.
+  // tags: data, not code: each rule adds its tag when every condition it names matches.
+  crm: z
+    .object({
+      provider: z.literal("hubspot").default("hubspot"),
+      sendTranscript: z.boolean().default(false),
+      tagProperty: z.string().trim().min(1).default("support_tags"),
+      tags: z
+        .array(
+          z.object({
+            tag: z.string().trim().min(1),
+            decision: z.enum(["auto_reply", "draft", "escalate"]).optional(),
+            intent: z.string().optional(),
+            reason: z.string().optional(),
+            newContact: z.boolean().optional(),
+          }),
+        )
+        .default([]),
+    })
+    .optional(),
 });
 
 export type ClientConfig = z.infer<typeof ClientConfigSchema>;

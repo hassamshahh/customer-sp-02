@@ -13,6 +13,7 @@ import { expectedSignature } from "../channels/whatsapp/signature.ts";
 import type { Check } from "./checks.ts";
 import { slackSignature } from "../integrations/slack/verify.ts";
 import { SlackWebApi } from "../integrations/slack/client.ts";
+import { HubSpotCrm } from "../integrations/hubspot/client.ts";
 
 type Fetch = typeof fetch;
 type GraphError = { message?: string; code?: number; error_subcode?: number; error_user_msg?: string };
@@ -233,5 +234,16 @@ export async function checkSlackApp(e: Pick<Env, "SLACK_BOT_TOKEN">, fetchImpl: 
     return [{ level: "ok", message: `the Slack app is connected${r.team ? ` to ${r.team}` : ""}` }];
   } catch (error) {
     return [{ level: "error", message: `SLACK_BOT_TOKEN is not accepted by Slack (${(error as Error).message}). Reinstall the app to the workspace and copy the Bot User OAuth Token.` }];
+  }
+}
+
+// HubSpot (module crm_sync): the private app token works (a read-only call; nothing is written).
+export async function checkHubSpot(e: Pick<Env, "HUBSPOT_ACCESS_TOKEN">, fetchImpl: Fetch = fetch): Promise<Check[]> {
+  if (!e.HUBSPOT_ACCESS_TOKEN) return [];
+  try {
+    await new HubSpotCrm(e.HUBSPOT_ACCESS_TOKEN, "support_tags", fetchImpl).ping();
+    return [{ level: "ok", message: "HubSpot accepts HUBSPOT_ACCESS_TOKEN" }];
+  } catch (error) {
+    return [{ level: "error", message: `HubSpot: ${(error as Error).message}. Check the private app's token and its crm.objects.contacts read/write scopes.` }];
   }
 }

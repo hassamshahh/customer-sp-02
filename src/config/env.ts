@@ -53,6 +53,9 @@ const EnvSchema = z.object({
   SLACK_BOT_TOKEN: nonEmpty.optional(),
   SLACK_SIGNING_SECRET: nonEmpty.optional(),
 
+  // HubSpot private app token (module crm_sync): scopes crm.objects.contacts.read/write.
+  HUBSPOT_ACCESS_TOKEN: nonEmpty.optional(),
+
   // The public URL of this deployment (webhooks, /health); setup checks it answers.
   SITE_URL: nonEmpty.optional(),
 });

@@ -23,6 +23,7 @@ describe("schema", () => {
       "articles",
       "contacts",
       "conversations",
+      "crm_syncs",
       "decisions",
       "job_runs",
       "messages",

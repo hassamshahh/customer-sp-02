@@ -7,7 +7,7 @@ Working notes for Sam's review of `feature/v1.1`. Final version written in Phase
 - [x] Phase 1: engine template and upgrade path
 - [x] Phase 2: Slack inbox module
 - [x] Phase 2b: Slack control panel (website removed)
-- [ ] Phase 3: CRM sync
+- [x] Phase 3: CRM sync
 - [ ] Phase 4: industry packs refactor
 - [ ] Phase 5: clinic pack
 - [ ] Phase 6: review package
@@ -91,6 +91,28 @@ Working notes for Sam's review of `feature/v1.1`. Final version written in Phase
 | Activity page | `/support activity` (latest 15: intent, decision, reason) |
 | Alert links to the settings page | Links open the Slack channel |
 | Welcome menu | Shown in App Home. It was never editable on the website (set via the `settings` table), and that is unchanged |
+
+### Phase 3 (CRM sync)
+
+- **Where the contact id lives:** the CRM contact id is stored on `conversations.crm_contact_id`, not on `contacts`. The `contacts` table only
+  holds WhatsApp numbers for broadcast consent, and email customers have no row there. There is one conversation per customer handle and channel.
+- **When the task is queued:** `handle-message` queues `crm-sync` (idempotency key `crm-<decisionId>`) as its very last step, after the reply
+  was dispatched and the audit (with the staff-alert result) was stored. Queueing is wrapped: if it fails, the error is logged and the
+  customer message neither fails nor retries.
+- **Idempotency:** the sync row is per decision, the note id is stored as soon as HubSpot returns it, and the contact is found by stored id,
+  then phone, then email. One narrow gap remains: a crash between HubSpot creating the note and our write of its id would give one
+  duplicate note on retry. HubSpot has no idempotency key for notes.
+- **Permanent vs transient:** a 4xx (wrong token, missing scope or property) marks the sync `failed`. It is not retried, and it raises a
+  "CRM sync needs attention" owner alert through the existing job-problem path (a failed `crm_syncs` row in the last hour). 429, 5xx and
+  network errors throw, so the task retries (5 attempts, backing off up to 5 minutes).
+- **Tags:** HubSpot has no native tags, so tags go into one *multiple checkboxes* contact property (`crm.tagProperty`, default
+  `support_tags`) and are merged with what is already there. Rules match on decision, intent, reason and new-contact.
+- **What is sent:** name; phone (E.164) or email; channel; intent; outcome; the escalation reason *label* (never the flags or the detail); the AI
+  summary (capped at 500 characters); the Slack thread link (`https://slack.com/archives/<channel>/p<ts>`). The transcript (last 30
+  messages) only with `crm.sendTranscript: true`. For `industry: "clinic"`, intent, summary and transcript are always dropped; Phase 5
+  wires the industry in.
+- **`/health`** shows `crm` only while the module is built in and switched on. App Home shows "CRM (HubSpot)" with the last sync time and the
+  most recent error.
 
 ## Blocked: needs Sam's decision
 

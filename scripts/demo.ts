@@ -31,6 +31,8 @@ import type { AdminConfig } from "../src/slack-admin/panel.ts";
 import { MODULES } from "../src/config/client.ts";
 import { importOptIn } from "../src/db/contacts.ts";
 import { parseContacts } from "../src/outreach/contacts-file.ts";
+import { HubSpotCrm } from "../src/integrations/hubspot/client.ts";
+import { runCrmSync } from "../src/crm/sync.ts";
 import { syncCodOrders } from "../src/orders/cod-sync.ts";
 import { createServer } from "../src/webhooks/server.ts";
 
@@ -39,7 +41,7 @@ import { createServer } from "../src/webhooks/server.ts";
 // ---------------------------------------------------------------------------------------------
 const DEMO_PORT = "55499"; // not the test suite's port, so both can run at once
 for (const key of Object.keys(process.env)) {
-  if (/^(DATABASE_URL|ANTHROPIC_|SLACK_|SHOPIFY_|WOOCOMMERCE_|TRIGGER_|WHATSAPP_|POSTMARK_|RESEND_|EMAIL_|ADMIN_|SESSION_|OPERATOR_|SITE_URL)/.test(key)) {
+  if (/^(DATABASE_URL|ANTHROPIC_|SLACK_|SHOPIFY_|WOOCOMMERCE_|TRIGGER_|WHATSAPP_|POSTMARK_|RESEND_|EMAIL_|ADMIN_|SESSION_|OPERATOR_|HUBSPOT_|SITE_URL)/.test(key)) {
     delete process.env[key];
   }
 }
@@ -109,6 +111,12 @@ type SlackCall = { method: string; body: Record<string, unknown>; ts?: string };
 const slackCalls: SlackCall[] = [];
 let slackSeq = 1_800_000_000;
 
+// HubSpot stand-in: contacts and notes kept in memory.
+type HubObject = { id: string; properties: Record<string, string> };
+const hubspotContacts: HubObject[] = [];
+const hubspotNotes: HubObject[] = [];
+const hubspotCalls: string[] = [];
+
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
 globalThis.fetch = (async (input: RequestInfo | URL, init: RequestInit = {}) => {
@@ -133,6 +141,33 @@ globalThis.fetch = (async (input: RequestInfo | URL, init: RequestInit = {}) => 
       return json({ messages: [{ id: `wamid.out.${sent.length}` }] });
     }
     return json({ success: true });
+  }
+  if (url.startsWith("https://api.hubapi.com/")) {
+    const path = new URL(url).pathname;
+    hubspotCalls.push(`${init.method ?? "GET"} ${path}`);
+    if (path === "/crm/v3/objects/contacts/search") {
+      const f = body.filterGroups[0].filters[0];
+      const hit = hubspotContacts.find((c) => c.properties[f.propertyName] === f.value);
+      return json({ total: hit ? 1 : 0, results: hit ? [{ id: hit.id, properties: hit.properties }] : [] });
+    }
+    if (path === "/crm/v3/objects/contacts" && init.method === "POST") {
+      const c = { id: String(900 + hubspotContacts.length), properties: { ...body.properties } };
+      hubspotContacts.push(c);
+      return json(c, 201);
+    }
+    const one = /^\/crm\/v3\/objects\/contacts\/(\w+)$/.exec(path);
+    if (one) {
+      const c = hubspotContacts.find((x) => x.id === one[1]);
+      if (!c) return json({ message: "not found" }, 404);
+      if (init.method === "PATCH") Object.assign(c.properties, body.properties);
+      return json(c);
+    }
+    if (path === "/crm/v3/objects/notes") {
+      const n = { id: String(700 + hubspotNotes.length), properties: body.properties };
+      hubspotNotes.push(n);
+      return json(n, 201);
+    }
+    return json({ results: [] });
   }
   if (url.startsWith("https://hooks.slack.com/commands/")) {
     slackCalls.push({ method: "response_url", body });
@@ -698,6 +733,27 @@ try {
   await drainSlack();
   const resolved = (await db.query<{ status: string; paused_until: Date | null }>("select status, paused_until from conversations where id = $1", [convo.id])).rows[0];
   check("resolved, and the assistant answers this customer again", resolved?.status === "resolved" && resolved.paused_until === null);
+
+  // ===========================================================================================
+  section("12. CRM sync (stand-in HubSpot): after the reply, in its own task");
+  demoInbox = null;
+  const crmQueue: string[] = [];
+  const ZAINAB = "923336660000";
+  await text(ZAINAB, "Zainab Ali", "I want a refund for order #2001");
+  const [handled] = await (async () => {
+    const out2: HandleResult[] = [];
+    for (let id = queue.shift(); id; id = queue.shift()) out2.push(await handleInboundMessage(db, id, { pipeline: { classifier, answerer, orders: null }, inbox: null, enqueueCrm: async (d) => void crmQueue.push(d) }));
+    return out2;
+  })();
+  check("the reply path only queued the sync", handled?.status === "processed" && crmQueue.length === 1 && hubspotCalls.length === 0);
+  const crmConfig = { provider: "hubspot" as const, sendTranscript: false, tagProperty: "support_tags", tags: [{ tag: "escalated", decision: "escalate" as const }] };
+  const crmApi = new HubSpotCrm("pat-demo", crmConfig.tagProperty);
+  console.log(`   crm-sync task: ${JSON.stringify(await runCrmSync(db, crmQueue[0]!, { crm: crmApi, config: crmConfig }))}`);
+  console.log(`   retried: ${JSON.stringify(await runCrmSync(db, crmQueue[0]!, { crm: crmApi, config: crmConfig }))}`);
+  check("one contact, one note, tagged; a retry adds nothing", hubspotContacts.length === 1 && hubspotNotes.length === 1 && hubspotContacts[0]?.properties.support_tags === "escalated");
+  const note = String(hubspotNotes[0]?.properties.hs_note_body);
+  console.log(`   note: ${note.replace(/<br>/g, " | ")}`);
+  check("the outcome and reason label, and no transcript (sendTranscript is off)", note.includes("Handed to a person") && !note.includes("Transcript:"));
 } catch (error) {
   console.error("\nThe demo stopped with an error:", error);
   failed.push(`error: ${(error as Error).message}`);

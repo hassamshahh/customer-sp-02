@@ -8,6 +8,7 @@ import { getBusinessHours, getCartSettings, getCodSettings, getEnabledModules, g
 import { consentCounts } from "../db/contacts.ts";
 import { jobRuns } from "../db/job-runs.ts";
 import { runHealthChecks } from "../alerts/health.ts";
+import { crmStatus } from "../crm/sync.ts";
 import { recordStaffAction } from "../slack-inbox/store.ts";
 import type { BlockActions, ViewSubmission } from "../slack-inbox/actions.ts";
 import {
@@ -81,7 +82,21 @@ export async function homeStatus(db: pg.Pool): Promise<StatusLine[]> {
     { label: "Store", state: store ? (storeError ? "failing" : "ok") : "not set up", detail: store ? storeError : undefined },
     { label: "Background jobs", state: tri(health.background) },
     { label: "Replies", state: tri(health.processing) },
+    ...(clientConfig.modules.includes("crm_sync") ? [await crmLine(db)] : []),
   ];
+}
+
+// The CRM: when it last synced, and the most recent error (cleared by a later success).
+export async function crmLine(db: pg.Pool): Promise<StatusLine> {
+  const s = await crmStatus(db);
+  const when = (d: Date | null) => (d ? `${d.toISOString().slice(0, 16).replace("T", " ")} UTC` : "never");
+  const failing = Boolean(s.lastError && (!s.lastSyncAt || (s.lastErrorAt && s.lastErrorAt > s.lastSyncAt)));
+  const configured = Boolean(env().HUBSPOT_ACCESS_TOKEN);
+  return {
+    label: "CRM (HubSpot)",
+    state: !configured ? "not set up" : failing ? "failing" : s.lastSyncAt ? "ok" : "unknown",
+    detail: `Last sync: ${when(s.lastSyncAt)}${s.lastError ? `. Last error: ${s.lastError}` : ""}`,
+  };
 }
 
 export async function homeState(deps: PanelDeps, userId: string, notice?: string | null): Promise<HomeState> {

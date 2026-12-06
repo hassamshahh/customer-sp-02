@@ -62,6 +62,8 @@ export function envChecks(e: Env, c: ClientConfig): Check[] {
     out.push({ level: "error", message: "Abandoned-cart reminders need Shopify: set SHOPIFY_SHOP_DOMAIN and SHOPIFY_ACCESS_TOKEN." });
   }
 
+  if (c.modules.includes("crm_sync")) need(["HUBSPOT_ACCESS_TOKEN"], "CRM sync (module crm_sync) needs the HubSpot private app token");
+
   const sendsEmail = Boolean((e.RESEND_API_KEY || e.POSTMARK_SERVER_TOKEN) && e.EMAIL_FROM_ADDRESS);
   // Slack is required: it is the team's control panel (there is no website), and the admin channel
   // is where handoff, failed-delivery and owner alerts always arrive (invariant 7).

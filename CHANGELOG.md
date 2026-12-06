@@ -19,6 +19,9 @@ appointments). See `UPGRADING.md` → "v1.1.0" for env vars, migrations, templat
   failed deliveries and the weekly report post to the admin channel. Removed: the settings website,
   admin login, `set-password`, `login_failures` (migration 0007), the incoming-webhook Slack alerts.
   Added `npm run contacts:import`.
+- CRM sync module (`crm_sync`, HubSpot): one note per audited decision on the contact (upsert by
+  phone/email, idempotent), tags from config, no transcript unless `crm.sendTranscript`; its own
+  `crm-sync` task, so the CRM never delays a reply. Migration 0008, `HUBSPOT_ACCESS_TOKEN`.
 
 ## v1.0.0
 

@@ -11,6 +11,8 @@ import { alertRecord, notifyStaffOfHandoff, reachedStaff, type NotifyDeps, type 
 import { alertFailedDeliveries } from "../alerts/failed-delivery.ts";
 import { getMessage } from "../db/repo.ts";
 import { activeInbox, mirrorMessages, postHandoff, type Inbox } from "../slack-inbox/inbox.ts";
+import { tasks } from "@trigger.dev/sdk";
+import { crmEnabled } from "../crm/sync.ts";
 
 export type HandleDeps = {
   pipeline?: PipelineDeps;
@@ -18,7 +20,22 @@ export type HandleDeps = {
   notify?: NotifyDeps | null; // null disables staff alerts (tests); undefined uses the real one.
   // The Slack inbox: null turns it off, undefined uses the real one when the module is on and configured.
   inbox?: Inbox | null;
+  // CRM sync: null turns it off, undefined queues the crm-sync task when the module is on.
+  enqueueCrm?: ((decisionId: string) => Promise<void>) | null;
 };
+
+// Queue the CRM copy of an audited decision (a separate task, so the CRM never delays a reply).
+async function queueCrmSync(db: pg.Pool, decisionId: string, given: HandleDeps["enqueueCrm"]): Promise<void> {
+  if (given === null) return;
+  try {
+    if (given) return await given(decisionId);
+    if (!(await crmEnabled(db))) return;
+    await tasks.trigger("crm-sync", { decisionId }, { idempotencyKey: `crm-${decisionId}` });
+  } catch (error) {
+    // The CRM is a copy; failing to queue it must not fail or retry the customer message.
+    console.error("[handle-message] could not queue the CRM sync:", (error as Error).message);
+  }
+}
 
 // alerted: at least one staff member was actually told (not merely "an alert was attempted").
 // staffAlert: what the alert achieved, also stored in decisions.staff_alert.
@@ -103,6 +120,9 @@ export async function handleInboundMessage(db: pg.Pool, messageId: string, deps:
   if (deps.notify !== null && dispatched.some((d) => d.result === "failed")) {
     await alertFailedDeliveries(db, deps.notify ?? {}, { conversationId: result.conversationId });
   }
+
+  // Last, after the reply and the audit: the CRM copy runs in its own task.
+  await queueCrmSync(db, result.recorded.decisionId, deps.enqueueCrm);
 
   return { ...result, dispatched: dispatched.length, alerted: staffAlert ? reachedStaff(staffAlert) : false, staffAlert };
 }

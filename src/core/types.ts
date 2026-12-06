@@ -159,3 +159,46 @@ export interface SlackApi {
   // Answer a slash command later through its response_url (shown only to the person who asked).
   respond(responseUrl: string, m: { text: string; blocks?: SlackBlock[] }): Promise<void>;
 }
+
+// ---------------------------------------------------------------------------------------------
+// CRM sync (module crm_sync): contacts and conversation outcomes in the client's CRM. Generic enough
+// for HubSpot, Zoho or Pipedrive; HubSpot is implemented in src/integrations/hubspot. Runs only in its
+// own background task, after the decision is audited: a CRM can never block or delay a reply.
+// ---------------------------------------------------------------------------------------------
+export type CrmContact = { name: string | null; phone: string | null; email: string | null };
+
+// What one conversation outcome looks like in the CRM (data minimisation: no transcript unless the
+// client turned it on, never risk-flag detail beyond the reason label).
+export type CrmConversationEntry = {
+  at: string;
+  channel: string;
+  intent: string | null;
+  decision: "auto_reply" | "draft" | "escalate";
+  reason: string | null;
+  summary: string | null;
+  slackLink: string | null;
+  transcript: string | null;
+};
+
+export interface CrmSync {
+  // Find the contact by phone or email (or the id stored from an earlier sync) and create or update it.
+  upsertContact(contact: CrmContact, knownId?: string | null): Promise<{ id: string; created: boolean }>;
+  logConversation(contactId: string, entry: CrmConversationEntry): Promise<{ id: string }>;
+  // Adds tags (keeps the ones already on the contact).
+  setTags(contactId: string, tags: string[]): Promise<void>;
+  // A read-only call for /health and setup.
+  ping(): Promise<void>;
+}
+
+export class TransientCrmError extends Error {
+  constructor(message: string, readonly retryAfterSeconds: number | null = null) {
+    super(message);
+    this.name = "TransientCrmError";
+  }
+}
+export class PermanentCrmError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "PermanentCrmError";
+  }
+}
