@@ -56,6 +56,25 @@ async function slackSafely(what: string, fn: () => Promise<unknown>): Promise<st
   }
 }
 
+// Post the handoff into the conversation's thread and get a link to it. Neither step may fail the
+// job: a missing link only means the alerts link to the channel instead.
+async function openHandoffThread(db: pg.Pool, inbox: Inbox, conversationId: string, decisionId: string): Promise<{ error: string | null; link: string | null }> {
+  let posted: { channel: string; ts: string };
+  try {
+    posted = await postHandoff(db, inbox, { conversationId, decisionId });
+  } catch (error) {
+    const message = `slack handoff: ${(error as Error).message}`;
+    console.error("[handle-message]", message);
+    return { error: message, link: null };
+  }
+  try {
+    return { error: null, link: await inbox.slack.permalink(posted.channel, posted.ts) };
+  } catch (error) {
+    console.error("[handle-message] slack permalink:", (error as Error).message);
+    return { error: null, link: null };
+  }
+}
+
 async function inboxFor(db: pg.Pool, given: Inbox | null | undefined): Promise<Inbox | null> {
   if (given !== undefined) return given;
   try {
@@ -110,11 +129,17 @@ export async function handleInboundMessage(db: pg.Pool, messageId: string, deps:
   // achieved is audited with the decision (invariant 6).
   let staffAlert: NotifyResult | null = null;
   const handoff = result.outcome.decision !== "auto_reply" && !result.quiet;
-  // With the inbox, the conversation's thread is the Slack alert, so the admin channel is not posted to as well.
-  if (handoff && deps.notify !== null) staffAlert = await notifyStaffOfHandoff(result.outcome, inbox ? { ...deps.notify, postSlack: null } : (deps.notify ?? {}));
-  // With the Slack inbox, the handoff also opens (or continues) the conversation's thread.
+  // With the Slack inbox, the handoff first opens (or continues) the conversation's thread, so the
+  // WhatsApp and email alerts can link straight to it. The thread is the Slack alert, so the admin
+  // channel is not posted to as well.
+  const thread = handoff && inbox ? await openHandoffThread(db, inbox, result.conversationId, result.recorded.decisionId) : null;
+  const handoffErr = thread?.error ?? null;
+  if (handoff && deps.notify !== null) {
+    const notify = inbox ? { ...deps.notify, postSlack: null } : (deps.notify ?? {});
+    staffAlert = await notifyStaffOfHandoff(result.outcome, notify, thread?.link ?? undefined);
+  }
   if (handoff && inbox) {
-    const err = await slackSafely("handoff", () => postHandoff(db, inbox, { conversationId: result.conversationId, decisionId: result.recorded.decisionId }));
+    const err = handoffErr;
     const base: NotifyResult = staffAlert ?? { emails: 0, whatsapps: 0, slack: 0, errors: [] };
     staffAlert = { ...base, slack: base.slack + (err ? 0 : 1), errors: [...base.errors, ...slackErrors, ...(err ? [err] : [])] };
   }
@@ -126,7 +151,7 @@ export async function handleInboundMessage(db: pg.Pool, messageId: string, deps:
 
   // A reply the provider refused just now leaves the customer waiting on a person (invariant 7).
   if (deps.notify !== null && dispatched.some((d) => d.result === "failed")) {
-    await alertFailedDeliveries(db, deps.notify ?? {}, { conversationId: result.conversationId });
+    await alertFailedDeliveries(db, deps.notify ?? {}, { conversationId: result.conversationId, slack: inbox?.slack ?? null });
   }
 
   // Last, after the reply and the audit: the CRM copy runs in its own task.

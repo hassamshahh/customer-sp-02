@@ -46,6 +46,10 @@ export class FakeSlack implements SlackApi {
   async publishHome(userId: string, view: SlackView) {
     this.homes.push({ userId, view });
   }
+  async permalink(channel: string, ts: string) {
+    this.maybeFail();
+    return `https://demo.slack.com/archives/${channel}/p${ts.replace(".", "")}`;
+  }
   async authTest() {
     this.maybeFail();
     return { team: "Demo", botUserId: "UBOT" };

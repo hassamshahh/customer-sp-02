@@ -2,6 +2,23 @@ import type pg from "pg";
 import { clientConfig } from "../../client/config.ts";
 import { buildStaffAlertFor } from "./team.ts";
 import { alertRecord, notifyStaff, reachedStaff, staffAlertLink, type NotifyDeps, type NotifyResult } from "./notify-staff.ts";
+import type { SlackApi } from "../core/types.ts";
+
+// The conversation's own Slack inbox thread, when it has one, so the alert opens it directly.
+async function conversationLink(db: pg.Pool, slack: SlackApi | null | undefined, conversationId: string): Promise<string> {
+  if (!slack) return staffAlertLink();
+  try {
+    const { rows } = await db.query<{ slack_channel_id: string | null; slack_thread_ts: string | null }>(
+      "select slack_channel_id, slack_thread_ts from conversations where id = $1",
+      [conversationId],
+    );
+    const c = rows[0];
+    if (c?.slack_channel_id && c.slack_thread_ts) return await slack.permalink(c.slack_channel_id, c.slack_thread_ts);
+  } catch (error) {
+    console.error("[failed-delivery] no thread link:", (error as Error).message);
+  }
+  return staffAlertLink();
+}
 
 // Invariant 7: a reply that will never reach the customer means the customer is waiting on a
 // person, so staff are told, once per failed reply. Covers every way a reply fails: refused at send
@@ -24,7 +41,8 @@ export type FailedDeliveryResult = { conversations: number; messages: number; re
 export async function alertFailedDeliveries(
   db: pg.Pool,
   deps: NotifyDeps = {},
-  options: { conversationId?: string } = {},
+  // slack: the inbox's Slack, to link each alert to the conversation's thread.
+  options: { conversationId?: string; slack?: SlackApi | null } = {},
 ): Promise<FailedDeliveryResult> {
   // Claim first (failure_alerted_at), so two workers never alert the same failure twice.
   const { rows } = await db.query<{ id: string; conversation_id: string; delivery_error: string | null }>(
@@ -52,14 +70,14 @@ export async function alertFailedDeliveries(
   }
 
   let reached = 0;
-  for (const { ids, error } of byConversation.values()) {
+  for (const [conversationId, { ids, error }] of byConversation) {
     const alert = buildStaffAlertFor({
       businessName: clientConfig.businessName,
       reason: FAILED_DELIVERY_ALERT.reason,
       // The provider's refusal (never the customer's words), so staff know whether to reply
       // themselves or fix a connection first.
       summary: error ? `Why it failed: ${error}` : null,
-      link: staffAlertLink(),
+      link: await conversationLink(db, options.slack, conversationId),
     });
     const result: NotifyResult = await notifyStaff(alert, deps);
     if (reachedStaff(result)) reached += 1;

@@ -8,6 +8,8 @@ import { dispatchPendingOutbound, liveSenders, type Senders } from "../channels/
 import { alertRecord, notifyStaffOfHandoff, type NotifyDeps } from "../alerts/notify-staff.ts";
 import { alertFailedDeliveries } from "../alerts/failed-delivery.ts";
 import { handleInboundMessage } from "./handle-message.ts";
+import type { SlackApi } from "../core/types.ts";
+import { activeInbox } from "../slack-inbox/inbox.ts";
 
 // The self-healing sweep, run every few minutes. It finds work that fell through the cracks and
 // settles it one way or another, so no customer message is ever silently dropped:
@@ -34,7 +36,18 @@ export type SweepDeps = {
   handle?: (messageId: string) => Promise<unknown>;
   senders?: Senders;
   notify?: NotifyDeps | null;
+  // The inbox's Slack, so failed-reply alerts link to the conversation's thread. Default: the live
+  // inbox when it is on.
+  slack?: SlackApi | null;
 };
+
+async function inboxSlack(db: pg.Pool): Promise<SlackApi | null> {
+  try {
+    return (await activeInbox(db, undefined))?.slack ?? null;
+  } catch {
+    return null;
+  }
+}
 
 export type SweepResult = {
   retried: number;
@@ -128,7 +141,8 @@ export async function runSweep(db: pg.Pool, deps: SweepDeps = {}): Promise<Sweep
   // by WhatsApp's status webhook) is a customer waiting on a person: tell staff, once each.
   if (deps.notify !== null) {
     await attempt("alerting staff about failed replies", async () => {
-      result.failureAlerts = (await alertFailedDeliveries(db, deps.notify ?? {})).conversations;
+      const slack = deps.slack !== undefined ? deps.slack : await inboxSlack(db);
+      result.failureAlerts = (await alertFailedDeliveries(db, deps.notify ?? {}, { slack })).conversations;
     });
   }
 

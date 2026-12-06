@@ -37,6 +37,19 @@ describe("SlackWebApi", () => {
     expect(await api.postMessage({ channel: "C1", text: "hi", threadTs: "1.1" })).toEqual({ channel: "C1", ts: "1.2" });
     expect(f.calls[0]).toMatchObject({ url: "https://slack.com/api/chat.postMessage", auth: "Bearer xoxb-1", body: { channel: "C1", thread_ts: "1.1" } });
   });
+  it("asks for a permalink with a form body (Slack refuses JSON there) and accepts only slack.com links", async () => {
+    const seen: { type: string; body: string }[] = [];
+    const answer = (permalink: string) =>
+      (async (_url: string, init: RequestInit) => {
+        seen.push({ type: (init.headers as Record<string, string>)["Content-Type"] ?? "", body: String(init.body) });
+        return new Response(JSON.stringify({ ok: true, permalink }), { status: 200 });
+      }) as unknown as typeof fetch;
+    const link = await new SlackWebApi("x", answer("https://shop.slack.com/archives/C1/p12")).permalink("C1", "1.2");
+    expect(link).toBe("https://shop.slack.com/archives/C1/p12");
+    expect(seen[0]).toEqual({ type: "application/x-www-form-urlencoded", body: "channel=C1&message_ts=1.2" });
+    const err = await new SlackWebApi("x", answer("https://evil.example/slack.com/")).permalink("C1", "1.2").catch((e) => e);
+    expect(err).toBeInstanceOf(PermanentSlackError);
+  });
   it("treats HTTP 429 as transient, with Retry-After", async () => {
     const api = new SlackWebApi("x", fakeFetch(429, {}, { "retry-after": "7" }).fetch);
     const err = await api.postMessage({ channel: "C1", text: "x" }).catch((e) => e);

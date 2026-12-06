@@ -216,6 +216,8 @@ export interface SlackApi {
   userName(userId: string): Promise<string>;
   openView(triggerId: string, view: SlackView): Promise<void>;
   publishHome(userId: string, view: SlackView): Promise<void>;
+  // A link straight to one message or thread in the client's Slack (for WhatsApp and email alerts).
+  permalink(channel: string, ts: string): Promise<string>;
   authTest(): Promise<{ team: string | null; botUserId: string | null }>;
   // Answer a slash command later through its response_url (shown only to the person who asked).
   respond(responseUrl: string, m: { text: string; blocks?: SlackBlock[] }): Promise<void>;
