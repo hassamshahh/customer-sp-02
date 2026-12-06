@@ -1,19 +1,17 @@
 // Decides auto-reply | draft | escalate. The rules here are fixed in code for every workspace
 // and plan; no setting can turn them off (invariants 1, 2 and 8).
 import type { CitationCheck } from "./grounding";
-import type { Classification, Confidence, OrderLookupResult, RiskFlag } from "./types";
+import type { Classification, Confidence, Intent, RiskFlag } from "./types";
+import { ECOMMERCE_REASON_LABEL, type EcommerceReason } from "../verticals/ecommerce/vocabulary.ts";
 
-export type EscalationReason =
+// Reasons every industry has; each pack adds its own (src/verticals/*/vocabulary.ts).
+export type CoreEscalationReason =
   | "money_request"
   | "angry_or_threatening"
   | "legal_or_safety"
   | "privacy_request"
   | "payment_dispute"
   | "prompt_injection"
-  | "order_lookup_unavailable"
-  | "order_not_found"
-  | "identity_unverified"
-  | "order_change_unsupported"
   | "usage_limit_reached"
   | "unreadable_message"
   | "message_flood"
@@ -26,6 +24,8 @@ export type EscalationReason =
   | "missed_message"
   | "system_error";
 
+export type EscalationReason = CoreEscalationReason | EcommerceReason;
+
 export const ESCALATION_LABEL: Record<EscalationReason, string> = {
   money_request: "Refund, cancellation, discount or compensation request (always handled by a person)",
   angry_or_threatening: "Customer is angry or threatening",
@@ -33,10 +33,7 @@ export const ESCALATION_LABEL: Record<EscalationReason, string> = {
   privacy_request: "Data or privacy request",
   payment_dispute: "Payment dispute",
   prompt_injection: "Message tried to manipulate the AI",
-  order_lookup_unavailable: "Needs order details, and the order lookup could not be reached",
-  order_not_found: "Customer asked about an order we could not find",
-  identity_unverified: "Customer asked about an order we could not confirm is theirs",
-  order_change_unsupported: "Customer wants to change or cancel an order (always handled by a person)",
+  ...ECOMMERCE_REASON_LABEL,
   usage_limit_reached: "This month's AI allowance is used up, so a person answers",
   unreadable_message: "Customer sent something the AI can't read (a photo, voice note, location or file)",
   message_flood: "Messages are arriving faster than a person types, which looks like an automated loop",
@@ -62,20 +59,20 @@ const FLAG_PRECEDENCE: RiskFlag[] = [
 
 export type Gate = { escalate: false } | { escalate: true; reason: EscalationReason };
 
-// True when the message is asking about the customer's own order rather than general policy.
-export function needsOrderFacts(classification: Classification): boolean {
-  return (
-    classification.orderSpecific ||
-    classification.intent === "order_status" ||
-    classification.intent === "order_change"
-  );
-}
-
 export type PreAnswerContext = {
   articleCount: number;
-  // Whether this workspace has a working order lookup at all. Without one, any question about a
-  // specific order goes to a human: order facts may never come from the customer's text.
-  orderLookupConnected: boolean;
+  // Whether this deployment can read the industry's live data at all (the store's orders, for
+  // e-commerce). Without it, anything that needs those facts goes to a human (invariant 3).
+  liveDataConnected: boolean;
+};
+
+// What an industry pack adds to the pre-answer gate (see IndustryPack).
+export type PreAnswerRules = {
+  // Intents that always carry a risk flag (e-commerce: refund_or_money is a money request).
+  intentFlags: Partial<Record<Intent, RiskFlag>>;
+  // The pack's own escalations, checked after the risk flags and before the knowledge check.
+  // Null lets the message through.
+  preAnswer(classification: Classification, context: { liveDataConnected: boolean }): Gate | null;
 };
 
 // Runs BEFORE any answer is generated: these messages never get an AI reply.
@@ -83,45 +80,21 @@ export function preAnswerGate(
   classification: Classification,
   keywordHits: RiskFlag[],
   context: PreAnswerContext,
+  rules: PreAnswerRules,
 ): Gate {
   const flags = new Set<RiskFlag>([...classification.flags, ...keywordHits]);
-  if (classification.intent === "refund_or_money") flags.add("money_request");
+  const intentFlag = rules.intentFlags[classification.intent];
+  if (intentFlag) flags.add(intentFlag);
 
   const flag = FLAG_PRECEDENCE.find((f) => flags.has(f));
   if (flag) return { escalate: true, reason: flag };
 
-  // Changing or cancelling an order is out of scope in v1 (read-only commerce), whatever the
-  // lookup can see.
-  if (classification.intent === "order_change") {
-    return { escalate: true, reason: "order_change_unsupported" };
-  }
-
-  // Invariant 3: order facts come from live data or not at all.
-  if (needsOrderFacts(classification)) {
-    if (!context.orderLookupConnected) return { escalate: true, reason: "order_lookup_unavailable" };
-    // The lookup itself runs next; its result decides. Falls through so a customer who asked about
-    // an order AND a policy question still gets an answer.
-    if (!classification.orderReference) return { escalate: true, reason: "order_not_found" };
-  }
+  const packGate = rules.preAnswer(classification, { liveDataConnected: context.liveDataConnected });
+  if (packGate) return packGate;
 
   if (classification.intent === "greeting_or_thanks") return { escalate: false };
   if (context.articleCount === 0) return { escalate: true, reason: "no_knowledge" };
   return { escalate: false };
-}
-
-// Turns a lookup result into a gate. Only "verified" lets the AI say anything about the order.
-export function orderLookupGate(result: OrderLookupResult): Gate {
-  switch (result.outcome) {
-    case "verified":
-      return { escalate: false };
-    // Invariant 4: the sender could not be shown to be this order's customer.
-    case "unverified":
-      return { escalate: true, reason: "identity_unverified" };
-    case "not_found":
-      return { escalate: true, reason: "order_not_found" };
-    case "unavailable":
-      return { escalate: true, reason: "order_lookup_unavailable" };
-  }
 }
 
 export type AnswerAssessment = {
@@ -129,7 +102,7 @@ export type AnswerAssessment = {
   confidence: Confidence;
   citationCheck: CitationCheck;
   moneyCommitment: boolean;
-  // True when verified live order facts were given to the model for this reply.
+  // True when verified live facts (an order, for e-commerce) were given to the model for this reply.
   hasLiveOrderFacts: boolean;
 };
 

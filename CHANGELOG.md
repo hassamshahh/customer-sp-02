@@ -22,6 +22,9 @@ appointments). See `UPGRADING.md` → "v1.1.0" for env vars, migrations, templat
 - CRM sync module (`crm_sync`, HubSpot): one note per audited decision on the contact (upsert by
   phone/email, idempotent), tags from config, no transcript unless `crm.sendTranscript`; its own
   `crm-sync` task, so the CRM never delays a reply. Migration 0008, `HUBSPOT_ACCESS_TOKEN`.
+- Industry packs (`src/verticals/`): e-commerce specifics (order intents, order gates, order prompt text, order-cancel
+  keywords) moved out of core into the `ecommerce` pack with no behaviour change (prompts byte-identical). New config
+  field `industry` (default `"ecommerce"`).
 
 ## v1.0.0
 

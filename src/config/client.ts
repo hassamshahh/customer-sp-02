@@ -5,6 +5,7 @@
 // control panel in Slack — not here.
 import { z } from "zod";
 import { LANGUAGES } from "../core/types.ts";
+import { INDUSTRIES } from "../verticals/industries.ts";
 
 export const MODULES = ["orders", "email", "cod", "broadcasts", "carts", "welcome_menu", "weekly_report", "slack_inbox", "crm_sync"] as const;
 export type ModuleName = (typeof MODULES)[number];
@@ -37,6 +38,9 @@ const SlackUserId = z.string().trim().regex(/^[UW][A-Z0-9]{6,}$/, "a Slack membe
 export const ClientConfigSchema = z.object({
   // Shown to no customer; used in staff alerts, the weekly report and Slack.
   businessName: z.string().trim().min(1),
+  // Which industry pack the support pipeline uses (src/verticals/): its intents, extra escalations,
+  // prompts and live data. Defaults to e-commerce, the behaviour before industry packs existed.
+  industry: z.enum(INDUSTRIES).default("ecommerce"),
   // Reply in the customer's language; this lists the ones this business supports.
   languages: z.array(z.enum(LANGUAGES)).min(1),
   timezone: z.string().trim().min(1), // IANA, e.g. "Asia/Karachi"

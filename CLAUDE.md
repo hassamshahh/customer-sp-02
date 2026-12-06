@@ -73,7 +73,9 @@ always data (`client/config.ts` or the `settings` table), never a code edit.
 
 ```
 src/core/         Pure logic, no vendor SDKs (pipeline, classify, grounding, policy, escalation,
-                  audit, menu, business-hours, templates). Ported as-is.
+                  audit, menu, business-hours, templates). Generic: nothing industry-specific.
+src/verticals/    Industry packs (`industry` in client/config.ts): intents, extra escalations,
+                  prompt sections, live data. ecommerce/ (orders). A pack only ever ADDS escalations.
 src/config/       env.ts (secrets, fail-loud), client.ts (schema), models.ts, limits.ts,
                   notifications.ts (system WhatsApp templates).
 src/db/           migrate.ts (runner) + query helpers (repo, settings, contacts, orders, job-runs).

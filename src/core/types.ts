@@ -1,5 +1,6 @@
 // Interfaces that vendor adapters (src/integrations, src/channels) implement. Core code depends
 // on these, never on an SDK.
+import type { EcommerceIntent } from "../verticals/ecommerce/vocabulary.ts";
 
 export type SourceDocument =
   | { kind: "text"; origin: string; text: string }
@@ -25,17 +26,11 @@ export interface KnowledgeStructurer {
 export const LANGUAGES = ["en", "ur", "roman_ur", "ar", "other"] as const;
 export type Language = (typeof LANGUAGES)[number];
 
-export const INTENTS = [
-  "policy_question",
-  "product_question",
-  "order_status",
-  "order_change",
-  "refund_or_money",
-  "complaint",
-  "greeting_or_thanks",
-  "other",
-] as const;
-export type Intent = (typeof INTENTS)[number];
+// Intents every industry has. Each industry pack (src/verticals/) adds its own and lists the full
+// set its classifier picks from (IndustryPack.intents).
+export const CORE_INTENTS = ["policy_question", "complaint", "greeting_or_thanks", "other"] as const;
+export type CoreIntent = (typeof CORE_INTENTS)[number];
+export type Intent = CoreIntent | EcommerceIntent;
 
 // Risk flags that force a human (invariants 2 and 8). Set by the classifier and/or by keyword checks.
 export const RISK_FLAGS = [

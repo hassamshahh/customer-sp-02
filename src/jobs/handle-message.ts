@@ -13,6 +13,8 @@ import { getMessage } from "../db/repo.ts";
 import { activeInbox, mirrorMessages, postHandoff, type Inbox } from "../slack-inbox/inbox.ts";
 import { tasks } from "@trigger.dev/sdk";
 import { crmEnabled } from "../crm/sync.ts";
+import { clientConfig } from "../../client/config.ts";
+import { packFor } from "../verticals/index.ts";
 
 export type HandleDeps = {
   pipeline?: PipelineDeps;
@@ -77,7 +79,7 @@ async function orderLookup(db: pg.Pool): Promise<PipelineDeps["orders"]> {
 export async function handleInboundMessage(db: pg.Pool, messageId: string, deps: HandleDeps = {}): Promise<HandleResult> {
   // In production (no injected pipeline) build the real deps, wiring the order lookup only when the
   // orders module is on and Shopify is configured.
-  const pipeline: PipelineDeps = deps.pipeline ?? { ...liveModels(), orders: await orderLookup(db) };
+  const pipeline: PipelineDeps = deps.pipeline ?? { ...liveModels(packFor(clientConfig.industry)), orders: await orderLookup(db) };
 
   // The team sees what customers write: the new message goes into the conversation's Slack threads
   // first, so it shows even while a person has taken the conversation over (and the bot stays quiet).

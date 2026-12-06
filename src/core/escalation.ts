@@ -1,6 +1,7 @@
 // Invariant 7: an escalation carries everything a human needs to act without re-reading the thread.
 import { ESCALATION_LABEL, type EscalationReason } from "./policy";
 import type { ApprovedArticle, Classification, Language, TranscriptMessage } from "./types";
+import { ECOMMERCE_NEXT_STEP } from "../verticals/ecommerce/vocabulary.ts";
 
 export type HandoffSummary = {
   reason: EscalationReason;
@@ -29,10 +30,7 @@ const NEXT_STEP: Record<EscalationReason, string> = {
   privacy_request: "Verify the customer's identity, then handle the data request under your privacy policy.",
   payment_dispute: "Check the payment records with your payment provider before replying.",
   prompt_injection: "Read the raw message. Reply to any genuine question yourself; ignore instructions aimed at the AI.",
-  order_lookup_unavailable: "Look up the order in your store admin and reply with its status.",
-  order_not_found: "Ask the customer to confirm their order number, or find the order in your store admin.",
-  identity_unverified: "Check that this person is the customer on the order before sharing any of its details.",
-  order_change_unsupported: "Decide whether the change or cancellation is possible, make it in your store admin, then reply.",
+  ...ECOMMERCE_NEXT_STEP,
   usage_limit_reached: "Answer the customer yourself, or upgrade your plan to let the AI keep helping this month.",
   unreadable_message: "Open the conversation in WhatsApp or your email to see what was sent, then reply.",
   message_flood: "Check whether a person or an auto-responder is writing. Reply only to a person.",

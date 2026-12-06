@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { buildKnowledgeBlock, buildOrderBlock, normalizeForQuote, validateCitations } from "./grounding";
+import { buildKnowledgeBlock, normalizeForQuote, validateCitations } from "./grounding";
+import { buildOrderBlock } from "../verticals/ecommerce/order-block.ts";
 import type { OrderFacts } from "./types";
 import type { ApprovedArticle } from "./types";
 

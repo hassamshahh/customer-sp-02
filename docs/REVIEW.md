@@ -8,7 +8,7 @@ Working notes for Sam's review of `feature/v1.1`. Final version written in Phase
 - [x] Phase 2: Slack inbox module
 - [x] Phase 2b: Slack control panel (website removed)
 - [x] Phase 3: CRM sync
-- [ ] Phase 4: industry packs refactor
+- [x] Phase 4: industry packs refactor
 - [ ] Phase 5: clinic pack
 - [ ] Phase 6: review package
 
@@ -113,6 +113,43 @@ Working notes for Sam's review of `feature/v1.1`. Final version written in Phase
   wires the industry in.
 - **`/health`** shows `crm` only while the module is built in and switched on. App Home shows "CRM (HubSpot)" with the last sync time and the
   most recent error.
+
+### Phase 4 (industry packs, no behaviour change)
+
+- **Shape:** `src/verticals/types.ts` defines `IndustryPack`: intents (enum order), `intentFlags`, `preAnswer` (the pack's
+  own escalations, run after the core risk flags), `keywordChecks` (added to the core ones), `prompts` (the industry parts of
+  the two system prompts), `liveLookup` + `liveDataBlock` (the live-data step), `supportedModules`. `src/verticals/index.ts`
+  has `packFor(industry)` and `DEFAULT_PACK` (e-commerce). `industry` in `client/config.ts` defaults to `"ecommerce"`;
+  only `"ecommerce"` is accepted until Phase 5 adds the clinic pack.
+- **What moved to `src/verticals/ecommerce/`:** the intents `product_question`, `order_status`, `order_change`,
+  `refund_or_money`; the escalation reasons `order_*` and `identity_unverified` with their labels and next steps
+  (`vocabulary.ts`); `needsOrderFacts`, the order branch of the pre-answer gate, `orderLookupGate`, the refund-intent
+  money flag and the order-cancel keywords (`policy.ts`); `buildOrderBlock` (`order-block.ts`); the order prompt text
+  (`prompts.ts`); the order lookup step that was inline in `decide()` (`pack.ts`).
+- **A pack can only add escalations.** Core checks its risk flags before any pack rule, and a pack's keywords add to the core
+  patterns, never replace them. Tested with a pack that tries to let everything through.
+- **Kept in core on purpose:** `postAnswerGate`'s live-data citation exception. It is the generic rule "verified live facts
+  we fetched ourselves need no article citation, and nothing else is exempt"; the clinic pack needs the same rule for
+  appointment facts. The field is still called `hasLiveOrderFacts` so the tests stay untouched. Also kept: the order-cancel
+  patterns in `containsMoneyCommitment` (a reply promising a cancellation is a money commitment in any industry).
+- **Core imports pack vocabulary, not pack logic.** `core/types.ts`, `core/policy.ts` and `core/escalation.ts` import the
+  plain-data `vocabulary.ts` (intents, reasons, labels) so the unions and label tables stay complete; `decide()` imports
+  only `DEFAULT_PACK` for callers that pass none. No import cycles.
+- **Not in the pack yet:** templates. The COD template stays in `SYSTEM_TEMPLATES` (module gating already decides
+  whether it is used); Phase 5 adds pack templates when the clinic reminders need them.
+- **Production wiring:** `handle-message` builds the classifier, the answerer and the pipeline for `packFor(clientConfig.industry)`;
+  the classifier's intent enum comes from the pack.
+- **Proof of no behaviour change:**
+  - `tests/fixtures/ecommerce-prompts.json` was captured from the v1.0 code (commit 6bd0a25) before any edit. `tests/industry-packs.test.ts`
+    checks the classifier prompt, the answer prompt and all 20 answer instructions (5 languages × reply/suggestion × with/without
+    live data) byte for byte.
+  - All existing tests pass. Changed tests, **import paths only**:
+    - `src/core/policy.test.ts`: `orderLookupGate` and `preAnswerGate` now come from `src/verticals/ecommerce/policy.ts`, which keeps the v1.0 signature.
+    - `src/core/risk-keywords.test.ts`: `keywordFlags` now comes from the same file, with the e-commerce keywords applied.
+    - `src/core/grounding.test.ts`: `buildOrderBlock` now comes from `src/verticals/ecommerce/order-block.ts`.
+  - `npm run evals:check` passes (36 tickets) and the demo passes (70/0).
+  - **Sam: please run the paid evals once on this branch** (`npm run evals -- --confirm`) to confirm the live models behave the
+    same. The prompts and schema are unchanged, so no difference is expected.
 
 ## Blocked: needs Sam's decision
 

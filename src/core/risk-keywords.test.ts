@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { containsMoneyCommitment, keywordFlags } from "./risk-keywords";
+import { containsMoneyCommitment } from "./risk-keywords";
+import { keywordFlags } from "../verticals/ecommerce/policy.ts";
 
 describe("keywordFlags: money demands (invariant 2)", () => {
   it.each([

@@ -6,8 +6,6 @@ import { buildHandoffSummary, type HandoffSummary } from "./escalation";
 import { validateCitations } from "./grounding";
 import {
   deliveryDecision,
-  needsOrderFacts,
-  orderLookupGate,
   postAnswerGate,
   preAnswerGate,
   shouldSuggest,
@@ -17,6 +15,7 @@ import {
 import { containsMoneyCommitment, keywordFlags } from "./risk-keywords";
 import type { NextOpening } from "./business-hours";
 import { greetingReply, holdingReply } from "./templates";
+import { DEFAULT_PACK, type IndustryPack } from "../verticals/index.ts";
 import type {
   AnswerDraft,
   Answerer,
@@ -45,8 +44,9 @@ export type PipelineInput = {
 };
 
 // `orders` is absent when the workspace has not connected a commerce provider, which makes every
-// question about a specific order a human's job.
-export type PipelineDeps = { classifier: Classifier; answerer: Answerer; orders?: OrderLookup | null };
+// question about a specific order a human's job. `pack` is the industry pack (default: e-commerce,
+// the v1.0 behaviour); the classifier and answerer must be built for the same pack.
+export type PipelineDeps = { classifier: Classifier; answerer: Answerer; orders?: OrderLookup | null; pack?: IndustryPack };
 
 export type Suggestion = { text: string; citations: ValidatedCitation[]; warnings: string[] };
 
@@ -118,8 +118,9 @@ async function suggest(
 
 export async function decide(input: PipelineInput, deps: PipelineDeps): Promise<Outcome> {
   const usage: ModelUsage[] = [];
+  const pack = deps.pack ?? DEFAULT_PACK;
   const latest = lastCustomerMessage(input.transcript);
-  const hits = keywordFlags(latest);
+  const hits = keywordFlags(latest, pack.keywordChecks);
   let classification: Classification | null = null;
 
   const escalate = async (
@@ -162,10 +163,12 @@ export async function decide(input: PipelineInput, deps: PipelineDeps): Promise<
     classification = classified.classification;
     usage.push(classified.usage);
 
-    const gate = preAnswerGate(classification, hits, {
-      articleCount: input.articles.length,
-      orderLookupConnected: Boolean(deps.orders),
-    });
+    const gate = preAnswerGate(
+      classification,
+      hits,
+      { articleCount: input.articles.length, liveDataConnected: Boolean(deps.orders) },
+      pack,
+    );
     if (gate.escalate) return await escalate(gate.reason, null);
 
     if (classification.intent === "greeting_or_thanks") {
@@ -181,20 +184,14 @@ export async function decide(input: PipelineInput, deps: PipelineDeps): Promise<
       };
     }
 
-    // Invariant 3: order facts are read live, now, or the message goes to a human. Invariant 4:
-    // only a sender we can tie to the order gets to hear anything about it.
-    let order: OrderFacts | null = null;
-    if (deps.orders && needsOrderFacts(classification) && classification.orderReference) {
-      const result = await deps.orders.lookup({
-        reference: classification.orderReference,
-        senderHandle: input.senderHandle ?? null,
-      });
-      const orderGate = orderLookupGate(result);
-      if (orderGate.escalate) {
-        return await escalate(orderGate.reason, result.outcome === "unavailable" ? result.detail : null);
-      }
-      order = result.outcome === "verified" ? result.order : null;
-    }
+    // Invariant 3: live facts are read now, or the message goes to a human. Invariant 4: only a
+    // sender tied to them gets to hear anything about them. The pack decides what is needed.
+    const live = await pack.liveLookup(classification, {
+      orders: deps.orders ?? null,
+      senderHandle: input.senderHandle ?? null,
+    });
+    if (live.kind === "escalate") return await escalate(live.reason, live.detail);
+    const order: OrderFacts | null = live.kind === "order" ? live.order : null;
 
     const answered = await deps.answerer.answer({
       transcript: input.transcript,

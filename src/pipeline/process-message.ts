@@ -9,6 +9,7 @@ import { decide, type Outcome, type PipelineDeps } from "../core/pipeline.ts";
 import { menuStep } from "../core/menu.ts";
 import { menuOutcome } from "../core/menu-outcome.ts";
 import { AnthropicAnswerer, AnthropicClassifier } from "../integrations/anthropic/support-models.ts";
+import { DEFAULT_PACK, type IndustryPack } from "../verticals/index.ts";
 import {
   approvedArticles,
   decisionExists,
@@ -45,11 +46,12 @@ export function defaultDeps(): PipelineDeps {
 // missing or empty in the job's environment). That must not crash the job: the message would sit
 // unhandled until the sweep gave up on it. Instead each call fails, decide() turns that into a
 // system_error escalation, and a person is told straight away (invariants 1 and 7).
-export function liveModels(): Pick<PipelineDeps, "classifier" | "answerer"> {
+// The classifier and answerer are built for the industry pack, and the pack goes with them.
+export function liveModels(pack: IndustryPack = DEFAULT_PACK): Pick<PipelineDeps, "classifier" | "answerer" | "pack"> {
   try {
-    return { classifier: new AnthropicClassifier(), answerer: new AnthropicAnswerer() };
+    return { classifier: new AnthropicClassifier(undefined, pack), answerer: new AnthropicAnswerer(undefined, pack), pack };
   } catch (error) {
-    return unavailableModels(error);
+    return { ...unavailableModels(error), pack };
   }
 }
 
