@@ -30,9 +30,11 @@ const StaffContact = z.object({
 
 // A Slack channel id (C… public, G… private, as shown in the channel details), not its #name.
 const SlackChannelId = z.string().trim().regex(/^[CG][A-Z0-9]{6,}$/, "a Slack channel id like C0123ABCD, not the #name");
+// A Slack member id (U… or W…, from the person's profile → "Copy member ID"), not their @name.
+const SlackUserId = z.string().trim().regex(/^[UW][A-Z0-9]{6,}$/, "a Slack member id like U0123ABCD, not the @name");
 
 export const ClientConfigSchema = z.object({
-  // Shown to no customer; used in staff alerts, the weekly report and the settings page.
+  // Shown to no customer; used in staff alerts, the weekly report and Slack.
   businessName: z.string().trim().min(1),
   // Reply in the customer's language; this lists the ones this business supports.
   languages: z.array(z.enum(LANGUAGES)).min(1),
@@ -62,6 +64,13 @@ export const ClientConfigSchema = z.object({
     })
     .refine((s) => !s.mirrorAll || s.feedChannelId, { message: "mirrorAll needs feedChannelId" })
     .optional(),
+
+  // Slack is the control panel (there is no website). The admin channel gets policy drafts to
+  // approve, owner alerts, failed-delivery alerts and the weekly report. Only slackAdmins may change
+  // settings, approve policies or send broadcasts; anyone in the channels can handle conversations.
+  // Optional here so a half-filled config still loads; `npm run setup` refuses to run without them.
+  slackAdminChannelId: SlackChannelId.optional(),
+  slackAdmins: z.array(SlackUserId).default([]),
 });
 
 export type ClientConfig = z.infer<typeof ClientConfigSchema>;

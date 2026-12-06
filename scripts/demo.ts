@@ -1,13 +1,12 @@
 // `npm run demo` — runs this client end to end on your machine, with nothing real involved:
 //   - a throwaway local Postgres (created, migrated, deleted afterwards; never DATABASE_URL);
-//   - the real webhook app, settings page, pipeline, dispatch, staff alerts and scheduled jobs;
+//   - the real webhook app, Slack control panel, pipeline, dispatch, staff alerts and scheduled jobs;
 //   - stand-ins for Meta, Resend and Shopify that record what WOULD be sent (any other outside
 //     call is blocked), and a scripted AI instead of Anthropic (free, no key needed).
 // It ignores .env, so it can never message a real customer or touch a real database. It proves the
 // wiring and the safety rules, not the quality of real AI answers (that is `npm run evals`).
 import { createHmac } from "node:crypto";
 import { clientConfig } from "../client/config.ts";
-import { hashPassword } from "../src/admin/auth.ts";
 import { runOwnerAlerts } from "../src/alerts/owner.ts";
 import { sendTextEmail } from "../src/alerts/email.ts";
 import type { Outcome } from "../src/core/pipeline.ts";
@@ -27,6 +26,11 @@ import { SlackWebApi } from "../src/integrations/slack/client.ts";
 import { slackSignature } from "../src/integrations/slack/verify.ts";
 import type { Inbox } from "../src/slack-inbox/inbox.ts";
 import { ACTION } from "../src/slack-inbox/blocks.ts";
+import { ADMIN, ADMIN_VIEW, POLICY } from "../src/slack-admin/views.ts";
+import type { AdminConfig } from "../src/slack-admin/panel.ts";
+import { MODULES } from "../src/config/client.ts";
+import { importOptIn } from "../src/db/contacts.ts";
+import { parseContacts } from "../src/outreach/contacts-file.ts";
 import { syncCodOrders } from "../src/orders/cod-sync.ts";
 import { createServer } from "../src/webhooks/server.ts";
 
@@ -39,7 +43,6 @@ for (const key of Object.keys(process.env)) {
     delete process.env[key];
   }
 }
-const PASSWORD = "demo-password-123";
 const APP_SECRET = "app-secret-demo";
 const PM_TOKEN = "pm-demo-token";
 const SUPPORT_ADDRESS = "help@support.demo-shop.example";
@@ -49,8 +52,6 @@ Object.assign(process.env, {
   TRIGGER_SECRET_KEY: "tr_dev_demo",
   TRIGGER_PROJECT_REF: "proj_demo",
   SITE_URL: "https://demo-shop.example",
-  SESSION_SECRET: "demo-session-secret-0123456789abcdef",
-  ADMIN_PASSWORD_HASH: hashPassword(PASSWORD),
   WHATSAPP_PHONE_NUMBER_ID: "PNID123",
   WHATSAPP_ACCESS_TOKEN: "EAAdemo",
   WHATSAPP_VERIFY_TOKEN: "verify-demo",
@@ -132,6 +133,10 @@ globalThis.fetch = (async (input: RequestInfo | URL, init: RequestInit = {}) => 
       return json({ messages: [{ id: `wamid.out.${sent.length}` }] });
     }
     return json({ success: true });
+  }
+  if (url.startsWith("https://hooks.slack.com/commands/")) {
+    slackCalls.push({ method: "response_url", body });
+    return new Response("ok", { status: 200 });
   }
   if (url.startsWith("https://slack.com/api/")) {
     const method = url.slice("https://slack.com/api/".length);
@@ -234,14 +239,19 @@ const db = getPool();
 
 const queue: string[] = [];
 const slackQueue: string[] = [];
-const app = createServer({ enqueue: async (id) => void queue.push(id), enqueueSlack: async (id) => void slackQueue.push(id) });
+// The demo client is built with every module, and Hina is its Slack admin; Bilal is staff.
+const ADMIN_CHANNEL = "CDEMOADMIN";
+const OWNER = "UHINA";
+const STAFF = "UBILAL";
+const demoAdmin: AdminConfig = { ...clientConfig, modules: MODULES.filter((m) => m !== "slack_inbox"), slackAdmins: [OWNER], slackAdminChannelId: ADMIN_CHANNEL };
+const app = createServer({ enqueue: async (id) => void queue.push(id), enqueueSlack: async (id) => void slackQueue.push(id), adminConfig: demoAdmin });
 // Off until section 11 switches the Slack inbox on.
 let demoInbox: Inbox | null = null;
 // What the handle-message task does in production, with the scripted AI.
 const handle = async (id: string) => handleInboundMessage(db, id, { pipeline: { classifier, answerer, orders: await loadOrderLookup(db) }, inbox: demoInbox });
 async function drainSlack(): Promise<string[]> {
   const statuses: string[] = [];
-  for (let id = slackQueue.shift(); id; id = slackQueue.shift()) statuses.push((await handleSlackEvent(db, id, { inbox: demoInbox })).status);
+  for (let id = slackQueue.shift(); id; id = slackQueue.shift()) statuses.push((await handleSlackEvent(db, id, { inbox: demoInbox, config: demoAdmin, structurer: null })).status);
   return statuses;
 }
 function signedSlack(path: string, body: string, contentType: string) {
@@ -266,22 +276,32 @@ function describe(r: HandleResult | undefined): string {
   return `AUTO-REPLY (${o.confidence})`;
 }
 
-// Settings page session.
-let cookie = "";
-let csrf = "";
-async function adminGet(path: string): Promise<{ res: Response; html: string }> {
-  const res = await app.request(path, { headers: { cookie } });
-  const html = await res.text();
-  const m = /name="_csrf" value="([^"]+)"/.exec(html);
-  if (m?.[1]) csrf = m[1];
-  return { res, html };
-}
-async function adminPost(path: string, fields: Record<string, string | string[]>): Promise<Response> {
-  const form = new URLSearchParams({ _csrf: csrf });
-  for (const [k, v] of Object.entries(fields)) for (const x of Array.isArray(v) ? v : [v]) form.append(k, x);
-  return app.request(path, { method: "POST", headers: { cookie, "content-type": "application/x-www-form-urlencoded" }, body: form.toString() });
-}
-const location = (res: Response) => decodeURIComponent(res.headers.get("location") ?? "");
+// The Slack control panel (stand-in Slack): buttons, modal submissions and /support commands, signed
+// like Slack signs them.
+let trigger = 0;
+const interact = (payload: Record<string, unknown>) =>
+  signedSlack("/webhooks/slack/interactions", `payload=${encodeURIComponent(JSON.stringify({ trigger_id: `demo-trig-${++trigger}`, ...payload }))}`, "application/x-www-form-urlencoded");
+const homeClick = (actionId: string, user = OWNER) => interact({ type: "block_actions", user: { id: user }, container: { type: "view" }, actions: [{ action_id: actionId, value: actionId }] });
+const cardClick = (actionId: string, articleId: string, user = OWNER) =>
+  interact({ type: "block_actions", user: { id: user }, container: { type: "message", channel_id: ADMIN_CHANNEL }, channel: { id: ADMIN_CHANNEL }, actions: [{ action_id: actionId, value: articleId }] });
+type Field = { value?: string; selected_option?: { value: string }; selected_options?: { value: string }[] };
+const submitView = (callbackId: string, fields: Record<string, Field>, privateMetadata = "", user = OWNER) =>
+  interact({
+    type: "view_submission",
+    user: { id: user },
+    view: {
+      callback_id: callbackId,
+      private_metadata: privateMetadata,
+      blocks: Object.keys(fields).map((k) => ({ type: "input", block_id: k })),
+      state: { values: Object.fromEntries(Object.entries(fields).map(([k, v]) => [k, { [k]: v }])) },
+    },
+  });
+const slashSupport = async (text: string, user = OWNER): Promise<string> => {
+  const body = new URLSearchParams({ command: "/support", text, user_id: user, channel_id: ADMIN_CHANNEL, trigger_id: `demo-trig-${++trigger}`, response_url: "https://hooks.slack.com/commands/T/1/demo" });
+  const res = await signedSlack("/webhooks/slack/commands", body.toString(), "application/x-www-form-urlencoded");
+  return ((await res.json()) as { text: string }).text;
+};
+const modeIs = async () => (await db.query<{ value: unknown }>("select value from settings where key = 'mode'")).rows[0]?.value;
 
 // Channels.
 let emailSeq = 0;
@@ -320,27 +340,38 @@ try {
   let out: Sent[] = [];
 
   // ===========================================================================================
-  section("0. Setup on the settings page");
-  step("Log in");
-  const badLogin = await app.request("/login", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: "password=wrong" });
-  check("wrong password refused", badLogin.status === 401);
-  const login = await app.request("/login", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: `password=${PASSWORD}` });
-  cookie = (login.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
-  check("right password logs in", login.status === 302 && cookie.length > 0);
+  section("0. Setup in Slack (no website: the Slack app is the control panel)");
+  step("The owner opens the app's Home tab");
+  await signedSlack("/webhooks/slack/events", JSON.stringify({ type: "event_callback", event_id: "EvHome1", event: { type: "app_home_opened", user: OWNER, tab: "home" } }), "application/json");
+  await drainSlack();
+  const home = slackCalls.filter((c) => c.method === "views.publish").at(-1);
+  check("App Home shows the mode and the Change buttons", JSON.stringify(home?.body).includes("Shadow") && JSON.stringify(home?.body).includes(ADMIN.editMode));
 
-  step("Policies: two imported drafts, approved on the Policies page");
+  step("A staff member (not an admin) tries to change the mode");
+  await homeClick(ADMIN.editMode, STAFF);
+  check("refused, told so in Home, and audited", JSON.stringify(slackCalls.at(-1)?.body).includes("Only admins") && (await db.query("select 1 from staff_actions where action = 'denied' and slack_user_id = $1", [STAFF])).rows.length === 1);
+
+  step("Policies: two imported drafts are posted to the admin channel and approved there");
   const draft = async (title: string, body: string): Promise<string> =>
     (await db.query<{ id: string }>("insert into articles (title, body, status) values ($1,$2,'draft') returning id", [title, body])).rows[0]!.id;
   const delivery = await draft("Delivery", "We deliver all over Pakistan. Delivery in Lahore and Karachi takes 2 to 3 working days. Other cities take 3 to 5 working days. Delivery is free on orders over Rs 3000.");
   const returns = await draft("Returns", "You can return an unused item within 7 days of delivery. Refunds are handled by our team.");
-  await adminGet("/");
-  for (const id of [delivery, returns]) await adminPost(`/policies/${id}/approve`, {});
-  check("both approved", (await db.query<{ n: number }>("select count(*)::int n from articles where status = 'approved'")).rows[0]!.n === 2);
+  console.log(`   /support policies: ${await slashSupport("policies")}`);
+  check("two review cards in the admin channel", slackCalls.filter((c) => c.method === "chat.postMessage" && c.body.channel === ADMIN_CHANNEL && JSON.stringify(c.body.blocks).includes(POLICY.approve)).length === 2);
+  await cardClick(POLICY.approve, delivery, STAFF);
+  await drainSlack();
+  check("a non-admin cannot approve", (await db.query<{ n: number }>("select count(*)::int n from articles where status = 'approved'")).rows[0]!.n === 0);
+  for (const id of [delivery, returns]) await cardClick(POLICY.approve, id);
+  console.log(`   slack task: ${(await drainSlack()).join(", ")}`);
+  check("both approved by the owner, cards updated", (await db.query<{ n: number }>("select count(*)::int n from articles where status = 'approved'")).rows[0]!.n === 2 && slackCalls.some((c) => c.method === "chat.update" && JSON.stringify(c.body).includes("Approved by")));
 
-  step("Settings: shadow mode, every module on; a welcome menu");
-  const ALL = ["orders", "email", "cod", "broadcasts", "carts", "welcome_menu", "weekly_report"];
-  await adminGet("/settings");
-  check("saved", location(await adminPost("/settings", { mode: "shadow", modules: ALL })).includes("saved"));
+  step("Settings in Slack modals: shadow mode, every module on; a welcome menu");
+  const ALL = demoAdmin.modules;
+  await homeClick(ADMIN.editModules);
+  check("the Modules modal opens", slackCalls.at(-1)?.method === "views.open");
+  check("modules saved", (await submitView(ADMIN_VIEW.modules, { modules: { selected_options: ALL.map((value) => ({ value })) } })).status === 200);
+  await submitView(ADMIN_VIEW.mode, { mode: { selected_option: { value: "shadow" } } });
+  check("saved and audited with the owner", (await modeIs()) === "shadow" && (await db.query("select 1 from staff_actions where action = 'setting' and slack_user_id = $1", [OWNER])).rows.length === 2);
   await setSetting(db, "welcome_menu", {
     enabled: true, keywords: ["menu"], intro: `Welcome to ${clientConfig.businessName}! Reply with a number:`,
     options: [{ label: "Delivery times", action: "article", articleId: delivery }, { label: "Talk to a person", action: "handoff" }],
@@ -359,10 +390,9 @@ try {
   out = showSent(mark);
   check("nothing sent to the customer; staff get the draft", outcomeOf(r[0])?.decision === "draft" && !out.some((m) => m.to === AYESHA) && staffAlerted(out));
 
-  step("The owner switches to autopilot");
-  await adminGet("/settings");
-  await adminPost("/settings", { mode: "autopilot", modules: ALL });
-  check("mode is autopilot", (await db.query<{ value: unknown }>("select value from settings where key = 'mode'")).rows[0]?.value === "autopilot");
+  step("The owner switches to autopilot (Mode modal in Slack)");
+  await submitView(ADMIN_VIEW.mode, { mode: { selected_option: { value: "autopilot" } } });
+  check("mode is autopilot", (await modeIs()) === "autopilot");
 
   step("Same question, now answered automatically");
   mark = sent.length;
@@ -510,9 +540,9 @@ try {
 
   // ===========================================================================================
   section("4. Abandoned-cart reminders");
-  await adminGet("/orders");
-  check("cart settings saved on the Orders page", location(await adminPost("/orders/carts", { delayHours: "1", templateName: "cart_reminder", templateLanguage: "en", variables: "{name}\r\n{link}" })).includes("Saved"));
-  check("a system template is refused", location(await adminPost("/orders/carts", { delayHours: "1", templateName: "maton_cod_confirm" })).includes("approved"));
+  const cartFields = (templateName: string): Record<string, Field> => ({ delayHours: { value: "1" }, templateName: { value: templateName }, templateLanguage: { value: "en" }, variables: { value: "{name}\n{link}" } });
+  check("cart settings saved in the Slack modal", (await (await submitView(ADMIN_VIEW.carts, cartFields("cart_reminder"))).text()) === "");
+  check("a system template is refused next to the field", (await (await submitView(ADMIN_VIEW.carts, cartFields("maton_cod_confirm"))).text()).includes("approved marketing templates"));
   // As if carts were switched on 3 hours ago, so 2-hour-old checkouts count.
   const cartSettings = (await db.query<{ value: Record<string, unknown> }>("select value from settings where key = 'carts'")).rows[0]!.value;
   await setSetting(db, "carts", { ...cartSettings, activeFrom: iso(3 * 3_600_000) });
@@ -538,12 +568,17 @@ try {
   check("running again reminds nobody", (await syncCarts(db)).reminded === 0);
 
   // ===========================================================================================
-  section("5. Broadcasts (Broadcasts page)");
-  await adminGet("/broadcasts");
-  console.log(`   import: ${location(await adminPost("/broadcasts/import", { contacts: `923005550000,Asad\r\n${SANA},Sana` }))}`);
+  section("5. Broadcasts (Slack modal, with a confirm step)");
+  const imported = await importOptIn(db, parseContacts(`phone,name\n923005550000,Asad\n${SANA},Sana`));
+  console.log(`   npm run contacts:import: added ${imported.added}, skipped ${imported.skippedOptedOut} who opted out`);
   mark = sent.length;
-  console.log(`   send: ${location(await adminPost("/broadcasts/send", { template: "spring_sale", language: "en" }))}`);
+  const step1 = (await (await submitView(ADMIN_VIEW.broadcast, { template: { value: "spring_sale" }, language: { value: "en" } })).json()) as { view: { private_metadata: string; submit: { text: string } } };
+  console.log(`   confirm button: "${step1.view.submit.text}"`);
+  check("nothing is sent before the confirm", sent.length === mark);
+  await submitView(ADMIN_VIEW.broadcastConfirm, {}, step1.view.private_metadata);
+  await drainSlack();
   out = showSent(mark);
+  check("the result is posted to the admin channel", slackCalls.some((c) => c.method === "chat.postMessage" && c.body.channel === ADMIN_CHANNEL && String(c.body.text).includes("spring_sale")));
   check("sent to the opted-in only, never to Sana who said STOP", out.length === 3 && !out.some((m) => m.to === SANA));
 
   // ===========================================================================================
@@ -598,14 +633,17 @@ try {
   check("emailed to staff", report.sent === true || staffEmails.length === 0);
 
   // ===========================================================================================
-  section("10. Settings pages");
-  for (const path of ["/", "/settings", "/orders", "/broadcasts", "/activity"]) {
-    const { res } = await adminGet(path);
-    check(`${path} loads`, res.status === 200);
+  section("10. /support commands (instead of the old Orders and Activity pages)");
+  const status = await slashSupport("status");
+  console.log(status.split("\n").map((l) => `   ${l}`).join("\n"));
+  check("/support status has today's numbers", status.includes("Answered automatically") && status.includes("Open handoffs"));
+  check("/support activity lists decisions", (await slashSupport("activity", STAFF)).includes("Latest"));
+  const orderAnswer = await slashSupport("order 2001", STAFF);
+  check("/support order 2001 shows the synced order", orderAnswer.includes("#2001") && orderAnswer.includes("confirmed"));
+  check("/support import is admins only", (await slashSupport("import https://demo-shop.example", STAFF)).includes("Only admins"));
+  for (const path of ["/", "/login", "/settings", "/orders", "/broadcasts", "/activity"]) {
+    check(`no web page at ${path}`, (await app.request(path)).status === 404);
   }
-  const ordersPage = (await adminGet("/orders")).html;
-  check("Orders page lists #2001 and #2002", ordersPage.includes("#2001") && ordersPage.includes("#2002"));
-  check("pages need a login", (await app.request("/orders")).status === 302);
 
   // ===========================================================================================
   section("11. Slack inbox (stand-in Slack): escalation -> take over -> staff reply -> resolve");

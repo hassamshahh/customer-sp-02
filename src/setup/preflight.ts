@@ -122,10 +122,8 @@ export async function checkWhatsAppAccount(
 // Trigger.dev: the jobs run there, with their own copy of the environment.
 // ---------------------------------------------------------------------------------------------
 
-// Read only by the web app (settings page, webhooks) or by these scripts, never by a job.
+// Read only by the web app (webhooks) or by these scripts, never by a job.
 const NOT_NEEDED_BY_JOBS: ReadonlySet<keyof Env> = new Set<keyof Env>([
-  "ADMIN_PASSWORD_HASH",
-  "SESSION_SECRET",
   "TRIGGER_SECRET_KEY",
   "TRIGGER_PROJECT_REF",
   "WHATSAPP_VERIFY_TOKEN",
@@ -236,35 +234,4 @@ export async function checkSlackApp(e: Pick<Env, "SLACK_BOT_TOKEN">, fetchImpl: 
   } catch (error) {
     return [{ level: "error", message: `SLACK_BOT_TOKEN is not accepted by Slack (${(error as Error).message}). Reinstall the app to the workspace and copy the Bot User OAuth Token.` }];
   }
-}
-
-// ---------------------------------------------------------------------------------------------
-// Slack: the webhook is live, without posting anything to the channel. An empty post is refused
-// with "no_text" by a working webhook, and with no_service / invalid_token / channel_is_archived
-// by one that was removed or whose channel is gone.
-// ---------------------------------------------------------------------------------------------
-
-export async function checkSlackWebhook(e: Pick<Env, "SLACK_WEBHOOK_URL">, fetchImpl: Fetch = fetch): Promise<Check[]> {
-  if (!e.SLACK_WEBHOOK_URL) return [];
-  let status = 0;
-  let text = "";
-  try {
-    const res = await fetchImpl(e.SLACK_WEBHOOK_URL, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: "{}",
-      signal: AbortSignal.timeout(20_000),
-    });
-    status = res.status;
-    text = (await res.text()).trim();
-  } catch (error) {
-    return [{ level: "error", message: `Slack could not be reached: ${(error as Error).message}` }];
-  }
-  if (/no_text|missing_text/i.test(text)) return [{ level: "ok", message: "the Slack webhook is live (nothing was posted)" }];
-  return [
-    {
-      level: "error",
-      message: `SLACK_WEBHOOK_URL is not working (HTTP ${status}: ${text.slice(0, 80) || "no answer"}). Make a new Incoming Webhook for the team's channel.`,
-    },
-  ];
 }

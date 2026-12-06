@@ -112,4 +112,25 @@ export class SlackWebApi implements SlackApi {
     const r = await this.call("auth.test", {}, AuthTestResponse);
     return { team: r.team ?? null, botUserId: r.user_id ?? null };
   }
+
+  // response_url comes from Slack in a signed request; still, only ever post to Slack's own host.
+  async respond(responseUrl: string, m: { text: string; blocks?: SlackBlock[] }) {
+    if (!RESPONSE_URL.test(responseUrl)) throw new PermanentSlackError("not a Slack response_url", "bad_response_url");
+    let res: Response;
+    try {
+      res = await this.fetchImpl(responseUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json; charset=utf-8" },
+        body: JSON.stringify({ response_type: "ephemeral", replace_original: false, text: m.text, blocks: m.blocks }),
+        signal: AbortSignal.timeout(TIMEOUT_MS),
+      });
+    } catch (error) {
+      throw new TransientSlackError(`Slack response_url could not be reached: ${(error as Error).message}`);
+    }
+    if (res.status === 429 || res.status >= 500) throw new TransientSlackError(`Slack response_url answered HTTP ${res.status}`);
+    // An expired response_url (30 minutes, 5 uses) is permanent.
+    if (!res.ok) throw new PermanentSlackError(`Slack response_url answered HTTP ${res.status}`, "response_url_refused");
+  }
 }
+
+export const RESPONSE_URL = /^https:\/\/hooks\.slack\.com\/(commands|actions)\/\S+$/;

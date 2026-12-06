@@ -9,6 +9,7 @@ export class FakeSlack implements SlackApi {
   ephemerals: { channel: string; user: string; text: string }[] = [];
   views: { triggerId: string; view: SlackView }[] = [];
   homes: { userId: string; view: SlackView }[] = [];
+  responses: { url: string; text: string; blocks?: SlackBlock[] }[] = [];
   failNext: Error | null = null;
   private seq = 1_700_000_000;
 
@@ -48,6 +49,10 @@ export class FakeSlack implements SlackApi {
   async authTest() {
     this.maybeFail();
     return { team: "Demo", botUserId: "UBOT" };
+  }
+  async respond(url: string, m: { text: string; blocks?: SlackBlock[] }) {
+    this.maybeFail();
+    this.responses.push({ url, ...m });
   }
 
   // Everything posted in one thread, oldest first.

@@ -6,6 +6,9 @@ import { verifySlackSignature } from "../integrations/slack/verify.ts";
 import { ACTION } from "../slack-inbox/blocks.ts";
 import { BlockActionsPayload, openSuggestionModal } from "../slack-inbox/actions.ts";
 import { conversationForThread } from "../slack-inbox/store.ts";
+import { ViewSubmissionPayload } from "../slack-inbox/actions.ts";
+import { isAdminView, openAdminModal, opensAdminModal, submitAdminView, type AdminConfig } from "../slack-admin/panel.ts";
+import { CommandPayload, handleCommand } from "../slack-admin/commands.ts";
 
 // Slack's webhooks: Events API and interactivity (buttons, modals). The same rules as the WhatsApp
 // webhook: verify the signature on the raw body before parsing, store the event, queue a background
@@ -20,6 +23,7 @@ export type SlackRouteDeps = {
   // For the one thing that must happen inline: opening a modal (Slack's trigger_id expires in 3s).
   slack: () => SlackApi | null;
   now?: () => Date;
+  config?: AdminConfig;
 };
 
 const EventEnvelope = z
@@ -107,7 +111,21 @@ export function mountSlackRoutes(app: Hono, deps: SlackRouteDeps): void {
     if (payload.type === "block_actions") {
       const parsed = BlockActionsPayload.safeParse(payload);
       if (!parsed.success) return c.body(null, 200);
-      if (parsed.data.actions[0]!.action_id === ACTION.sendSuggestion) {
+      const actionId = parsed.data.actions[0]!.action_id;
+      if (opensAdminModal(actionId)) {
+        // Inline as well: a settings or policy modal (admins only; others are told and audited).
+        const slack = deps.slack();
+        if (slack) {
+          try {
+            await openAdminModal({ db: deps.db, slack, config: deps.config }, parsed.data);
+          } catch (error) {
+            console.error("[slack] could not open the admin modal:", (error as Error).message);
+          }
+        }
+        await storeEvent(deps.db, eventId, "block_actions", payload, true);
+        return c.body(null, 200);
+      }
+      if (actionId === ACTION.sendSuggestion) {
         // Inline: open the confirm modal now. Stored as processed, for the record.
         const slack = deps.slack();
         if (slack) {
@@ -124,10 +142,41 @@ export function mountSlackRoutes(app: Hono, deps: SlackRouteDeps): void {
       return c.body(null, 200);
     }
     if (payload.type === "view_submission") {
+      const parsed = ViewSubmissionPayload.safeParse(payload);
+      const slack = deps.slack();
+      if (parsed.success && slack && isAdminView(parsed.data.view.callback_id)) {
+        // Settings are validated and saved inline, so a mistake shows next to its field.
+        const r = await submitAdminView({ db: deps.db, slack, config: deps.config }, parsed.data);
+        if (r.queue) {
+          if (await storeEvent(deps.db, eventId, "view_submission", payload)) await deps.enqueue(eventId);
+        } else await storeEvent(deps.db, eventId, "view_submission", payload, true);
+        return r.response ? c.json(r.response) : c.body(null, 200);
+      }
       if (await storeEvent(deps.db, eventId, "view_submission", payload)) await deps.enqueue(eventId);
       // An empty 200 closes the modal.
       return c.body(null, 200);
     }
     return c.body(null, 200);
+  });
+
+  // /support: answered to the person who asked; an import continues in the background task.
+  app.post("/webhooks/slack/commands", async (c) => {
+    const raw = await c.req.text();
+    if (!verified(raw, (n) => c.req.header(n))) return c.text("invalid signature", 401);
+    const parsed = CommandPayload.safeParse(Object.fromEntries(new URLSearchParams(raw)));
+    if (!parsed.success) return c.body(null, 200);
+    const slack = deps.slack();
+    if (!slack) return c.json({ response_type: "ephemeral", text: "Slack is not set up on this deployment (SLACK_BOT_TOKEN)." });
+    try {
+      const answer = await handleCommand({ db: deps.db, slack, config: deps.config }, parsed.data);
+      if (answer.queue) {
+        const id = `command:${parsed.data.trigger_id ?? crypto.randomUUID()}`;
+        if (await storeEvent(deps.db, id, "command", parsed.data)) await deps.enqueue(id);
+      }
+      return c.json({ response_type: "ephemeral", text: answer.text });
+    } catch (error) {
+      console.error("[slack] command failed:", (error as Error).message);
+      return c.json({ response_type: "ephemeral", text: "Something went wrong; try again in a minute." });
+    }
   });
 }

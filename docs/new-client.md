@@ -34,9 +34,12 @@ and all of their accounts and data. Nothing is shared between clients.
 | `languages` | The languages customers write in (`en`, `ur`, `roman_ur`, `ar`). |
 | `timezone` | IANA name, e.g. `Asia/Karachi`. The weekly report goes out Monday 09:00 here. |
 | `phoneCountryCode` | Digits only, e.g. `92`. Turns local store numbers (`0300 …`) into WhatsApp numbers. |
-| `staff` | Who gets handoff alerts: a name, and a WhatsApp number and/or an email address. With a Slack channel (below) this can be just names and emails. |
+| `staff` | Who else gets handoff alerts: a name, and a WhatsApp number and/or an email address. Slack always gets them, so this can be just names and emails. |
 | `handoff` | `alert` (staff reply from anywhere) or `coexistence` (staff reply in the WhatsApp Business app, and their reply pauses the bot on that chat for 3 hours). |
-| `modules` | The features this client has: `orders`, `email`, `cod`, `broadcasts`, `carts`, `welcome_menu`, `weekly_report`. The client switches each one on or off on the settings page. |
+| `modules` | The features this client has: `orders`, `email`, `cod`, `broadcasts`, `carts`, `welcome_menu`, `weekly_report`, `slack_inbox`. The client switches each one on or off in the Slack app's Home tab. |
+| `slackAdminChannelId` | **Required.** The id (`C…`) of the private admin channel: policy drafts to approve, owner alerts, failed deliveries, the weekly report. |
+| `slackAdmins` | **Required, at least one.** Slack member ids (`U…`, profile → ⋮ → Copy member ID) of who may change settings, approve policies and send broadcasts. Everyone in the channels can handle conversations. |
+| `slackInbox` | With `slack_inbox`: `{ channelId: "C…", mirrorAll: false }` for the handoff threads (and `feedChannelId` with `mirrorAll: true`). |
 
 ## 3. Create the client's accounts
 
@@ -66,33 +69,43 @@ Create each on the client's own account (or one you transfer to them at handover
   temporary token on the API Setup page expires within a day.
 
   Also copy the app secret (App settings → Basic) and choose a verify token (any random string).
-- **Slack app** (the team's inbox; module `slack_inbox`). In the client's Slack workspace:
-  1. Create **private** channels limited to staff, e.g. `#support-inbox` (handoffs) and, if you want
-     every conversation visible, `#support-feed`. **Customer messages are shown in these channels**,
-     so keep them private and staff-only. A **clinic** must first confirm that patient messages in
+- **Slack app (required).** There is no website: the client runs everything from Slack (settings,
+  policies, broadcasts, alerts, and with `slack_inbox` the conversations themselves). In the client's
+  Slack workspace:
+  1. Create **private**, staff-only channels: `#support-admin` (admins: policy approvals, owner alerts,
+     failed deliveries, the weekly report) and, with `slack_inbox`, `#support-inbox` (handoffs) and
+     optionally `#support-feed` (every conversation). **Customer messages are shown in the inbox and
+     feed channels**, so keep them private. A **clinic** must first confirm that patient messages in
      Slack are acceptable for them (their privacy obligations); if not, don't enable `slack_inbox`.
   2. api.slack.com/apps → **Create New App** → From scratch → the client's workspace.
   3. **OAuth & Permissions** → Bot Token Scopes: `chat:write`, `channels:history`, `groups:history`,
-     `users:read` (and `commands` for the control panel). **Install to Workspace**, then copy the
-     **Bot User OAuth Token** (`xoxb-…`) into `SLACK_BOT_TOKEN`.
+     `users:read`, `commands`. **Install to Workspace**, then copy the **Bot User OAuth Token**
+     (`xoxb-…`) into `SLACK_BOT_TOKEN`.
   4. **Basic Information** → App Credentials → **Signing Secret** into `SLACK_SIGNING_SECRET`.
-  5. **Event Subscriptions** → on → Request URL `<SITE_URL>/webhooks/slack/events` (it must show
-     "Verified"; deploy first) → Subscribe to bot events: `message.channels`, `message.groups`,
-     `app_home_opened`.
-  6. **Interactivity & Shortcuts** → on → Request URL `<SITE_URL>/webhooks/slack/interactions`.
-  7. In each channel: `/invite @YourApp`. Copy the channel id (channel name → About → bottom) into
-     `client/config.ts`: `slackInbox: { channelId: "C…", mirrorAll: false }` (with `mirrorAll: true`,
-     also `feedChannelId`). Add `"slack_inbox"` to `modules`, and switch it on.
+  5. **App Home** → turn on the **Home Tab**.
+  6. **Event Subscriptions** → on → Request URL `<SITE_URL>/webhooks/slack/events` (it must show
+     "Verified"; deploy first) → Subscribe to bot events: `app_home_opened`, `message.channels`,
+     `message.groups`.
+  7. **Interactivity & Shortcuts** → on → Request URL `<SITE_URL>/webhooks/slack/interactions`.
+  8. **Slash Commands** → Create New Command → `/support`, Request URL
+     `<SITE_URL>/webhooks/slack/commands`, usage hint `status | activity | order <number> | policies | import <url> | broadcast`.
+  9. In each channel: `/invite @YourApp`. Copy each channel id (channel name → About → bottom) into
+     `client/config.ts` (`slackAdminChannelId`, and `slackInbox`), and the admins' member ids into
+     `slackAdmins`.
 
-  How the team uses it: each handed-off conversation gets one thread with the reason, the AI summary,
-  the recent transcript and buttons **Take over** (pauses the assistant until Resolve), **Send
-  suggestion** (review the AI's draft, then send it as yourself) and **Resolve**. Anything typed in the
-  thread is sent to the customer as a staff reply; start a message with `//` for a note to colleagues
-  that is not sent. Customer messages keep arriving in the thread. If WhatsApp's 24-hour window has
-  closed, the thread says so instead of failing silently.
-- **Slack alerts without the app** (simpler, one-way): api.slack.com/apps → **Incoming Webhooks** →
-  **Add New Webhook to Workspace** → pick the channel; copy the URL into `SLACK_WEBHOOK_URL`. Handoffs
-  are posted with the reason, the AI summary and a link; owner alerts too.
+  How the client uses it:
+  - **Home tab**: mode (shadow/autopilot), business hours, modules on/off, COD and cart settings,
+    New broadcast, and the status of WhatsApp, email, the store and the background jobs. Only admins
+    see the Change buttons; anyone else who tries is told "only admins can do this" (and it is audited).
+  - **Admin channel**: each imported policy draft arrives with **Approve / Edit / Reject**. Nothing is
+    answered from a policy until it is approved; editing puts it back to draft.
+  - **`/support`**: `status` (today's numbers), `activity` (latest decisions), `order <number>`,
+    `policies`, `import <url>`, `broadcast`. Answers are visible only to the person who asked.
+  - **Inbox** (`slack_inbox`): each handed-off conversation gets one thread with the reason, the AI
+    summary, the recent transcript and buttons **Take over** (pauses the assistant until Resolve),
+    **Send suggestion** (review the AI's draft, then send it as yourself) and **Resolve**. Anything
+    typed in the thread is sent to the customer as a staff reply; start a message with `//` for a note
+    to colleagues that is not sent. If WhatsApp's 24-hour window has closed, the thread says so.
 - **Email alerts** (staff and owner alerts by email, and the weekly report): a Resend account with
   the client's domain verified (Resend → Domains → add the DNS records it shows), then an API key.
   Set `RESEND_API_KEY` and `EMAIL_FROM_ADDRESS` (e.g. `support@theirshop.com`, on that domain).
@@ -104,8 +117,8 @@ Create each on the client's own account (or one you transfer to them at handover
 
 ## 4. Fill in `.env`
 
-Copy `.env.example` to `.env` and fill it in. Handoff alerts go to the Slack channel, the staff
-WhatsApp numbers and the staff emails, whichever are set up; setup fails if they could reach nobody.
+Copy `.env.example` to `.env` and fill it in. Handoff alerts always go to Slack (the inbox thread, or
+the admin channel), and also to the staff WhatsApp numbers and staff emails that are set up.
 Owner alerts (the system itself is broken: AI key
 missing, replies failing, a job stopped) go to the staff in `client/config.ts` by default. If you
 maintain the deployment for the client and want them yourself instead, set `OPERATOR_ALERT_WHATSAPP`
@@ -113,7 +126,6 @@ and/or `OPERATOR_ALERT_EMAIL`. Setup fails if owner alerts could reach nobody. T
 
 ```bash
 npm install
-npm run -s set-password -- "a password for the client"   # paste the output into ADMIN_PASSWORD_HASH
 npm run setup -- --check
 ```
 
@@ -169,6 +181,7 @@ Use the addresses `npm run setup` printed:
 - **Meta**: under the app's WhatsApp → Configuration, set the callback URL to
   `<SITE_URL>/webhooks/whatsapp`, enter the verify token, and subscribe to `messages`. With
   `handoff: coexistence`, also subscribe to `smb_message_echoes`.
+- **Slack**: the events, interactivity and `/support` command URLs (step 3, Slack app).
 - **Postmark**: set the inbound webhook to `<SITE_URL>/webhooks/email/<POSTMARK_INBOUND_WEBHOOK_TOKEN>`.
   The token is part of the URL because Postmark does not sign inbound webhooks.
 - **Uptime monitor** (UptimeRobot, Better Stack or similar): poll `<SITE_URL>/health` every 5
@@ -183,9 +196,13 @@ npm run kb:import url https://the-client-shop.example
 npm run kb:import pdf ./returns-policy.pdf
 ```
 
-This creates **draft** articles. The client reads and approves each one on the settings page
-(Policies). The AI only ever answers from approved articles; with none approved, every question goes
-to a person.
+This creates **draft** articles and posts each one to the Slack admin channel, where an admin reads it
+and presses **Approve** (or **Edit** / **Reject**). Admins can also start an import from Slack with
+`/support import <url>`. The AI only ever answers from approved articles; with none approved, every
+question goes to a person.
+
+Broadcast contacts (people who agreed to receive messages) are imported from a file:
+`npm run contacts:import ./customers.csv` (one per line: `phone,name`). Anyone who sent STOP is skipped.
 
 ## 9. Try it in shadow mode
 
@@ -197,7 +214,7 @@ npm run test-chat     # talk to the pipeline in the terminal
 ```
 
 Then send a WhatsApp message and an email to the client's real number and address. Check that the
-staff alert arrives, and that the conversation appears on the Activity page.
+staff alert arrives in Slack, and that `/support activity` shows the decision.
 
 To try WhatsApp before the client's number is ready, use Meta's free test number (the app's
 WhatsApp → API Setup): put its phone number ID and *its* WhatsApp Business Account ID in `.env`,
@@ -206,21 +223,22 @@ that list. Switch back to the client's IDs, and delete any made-up test policies
 
 ## 10. Switch on modules and hand over
 
-Show the client the settings page:
+Show the client's admins the Slack app:
 
-- **Settings**: mode (shadow, autopilot), business hours, and which features are on. Switching
-  COD or cart reminders on only acts on orders and checkouts from that moment.
-- **Orders**: COD timing and the payment-method names their store uses, cart reminder template,
-  and the recent orders and carts with their status. A customer's "Cancel order" always comes to
-  staff; nothing is ever cancelled automatically.
-- **Broadcasts**: the opted-in audience, contact import, and sending an approved marketing template.
-- **Activity**: what the assistant decided recently.
+- **Home tab**: mode (shadow, autopilot), business hours, and which features are on. Switching
+  COD or cart reminders on only acts on orders and checkouts from that moment. COD timing and the
+  payment-method names their store uses; the cart reminder template. A customer's "Cancel order"
+  always comes to staff; nothing is ever cancelled automatically.
+- **New broadcast** (Home tab or `/support broadcast`): an approved marketing template to the
+  opted-in contacts, with the recipient count and a second confirm before anything is sent.
+- **`/support status`**, **`/support activity`**, **`/support order <number>`**: today's numbers,
+  what the assistant decided recently, and a synced order with its COD status.
 
 Switch to **autopilot** only once the drafts in shadow mode look right.
 
 ## What tells you something is wrong
 
-- **Owner alerts** (to the Slack channel, plus `OPERATOR_ALERT_WHATSAPP` / `OPERATOR_ALERT_EMAIL` if
+- **Owner alerts** (to the Slack admin channel, plus `OPERATOR_ALERT_WHATSAPP` / `OPERATOR_ALERT_EMAIL` if
   set, otherwise the client's staff): repeated AI
   failures, replies that could not be delivered, staff alerts that reached nobody, a scheduled job
   reporting a problem (refused Shopify token, template not approved), or unusually high AI usage.
@@ -232,8 +250,8 @@ Switch to **autopilot** only once the drafts in shadow mode look right.
   once per half hour for that chat.
 - **The uptime monitor**: the site or database is down, background jobs have stopped, or customer
   messages are failing to be handled (`processing: failing` in the `/health` response).
-- **The settings page sign-in** locks an address out for 15 minutes after 10 wrong passwords.
-- **The Orders page**: the last COD and cart sync, and any problem they hit.
+- **The Slack Home tab and `/support status`**: the store status and any problem the COD or cart
+  sync hit, and whether background jobs and replies are healthy.
 
 ## Handover
 

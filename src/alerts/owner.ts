@@ -244,7 +244,7 @@ export async function runOwnerAlerts(
         errors.push(`whatsapp ${to}: ${(error as Error).message}`);
       }
     }
-    // The team's Slack channel gets every owner alert, alongside whoever else is told.
+    // The Slack admin channel gets every owner alert, alongside whoever else is told.
     if (postSlack) {
       const r = await postSlack(`${alert.subject}
 
@@ -253,7 +253,7 @@ ${alert.detail}`);
       else errors.push(`slack: ${r.error}`);
     }
     if (!emails.length && !phones.length && !postSlack) {
-      errors.push("nobody to alert: no Slack webhook, no staff WhatsApp number (or staff email with email sending) in client/config.ts, and no OPERATOR_ALERT_* set");
+      errors.push("nobody to alert: Slack is not set up, no staff WhatsApp number (or staff email with email sending) in client/config.ts, and no OPERATOR_ALERT_* set");
     }
 
     // Sent if anyone got it; the errors of a channel that failed are kept either way.

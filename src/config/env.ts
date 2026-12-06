@@ -44,23 +44,16 @@ const EnvSchema = z.object({
   EMAIL_INBOUND_DOMAIN: nonEmpty.optional(),
   EMAIL_INBOUND_LOCAL_PART: nonEmpty.optional(),
 
-  // Settings page (one admin password per client, stored hashed)
-  ADMIN_PASSWORD_HASH: nonEmpty.optional(),
-  SESSION_SECRET: nonEmpty.optional(),
-
   // Owner (operator) alerts
   OPERATOR_ALERT_EMAIL: nonEmpty.optional(),
   // WhatsApp number(s), comma-separated, for owner alerts (template maton_owner_alert).
   OPERATOR_ALERT_WHATSAPP: nonEmpty.optional(),
 
-  // Slack app (module slack_inbox): bot token (xoxb-…) and the app's signing secret.
+  // Slack app (required: the team's inbox and control panel): bot token (xoxb-…) and signing secret.
   SLACK_BOT_TOKEN: nonEmpty.optional(),
   SLACK_SIGNING_SECRET: nonEmpty.optional(),
 
-  // Slack Incoming Webhook for the team's channel: staff handoff alerts and owner alerts.
-  SLACK_WEBHOOK_URL: nonEmpty.optional(),
-
-  // The public URL of this deployment, used in staff-alert links to the settings page.
+  // The public URL of this deployment (webhooks, /health); setup checks it answers.
   SITE_URL: nonEmpty.optional(),
 });
 

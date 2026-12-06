@@ -17,4 +17,7 @@ export const clientConfig = loadClientConfig({
   ],
   handoff: "alert",
   modules: [],
+  // Slack (required): the private admin channel's id, and the member ids of who may change settings.
+  slackAdminChannelId: "C0000000000",
+  slackAdmins: ["U0000000000"],
 });

@@ -6,7 +6,7 @@ Working notes for Sam's review of `feature/v1.1`. Final version written in Phase
 
 - [x] Phase 1: engine template and upgrade path
 - [x] Phase 2: Slack inbox module
-- [ ] Phase 2b: Slack control panel (website removed)
+- [x] Phase 2b: Slack control panel (website removed)
 - [ ] Phase 3: CRM sync
 - [ ] Phase 4: industry packs refactor
 - [ ] Phase 5: clinic pack
@@ -38,9 +38,59 @@ Working notes for Sam's review of `feature/v1.1`. Final version written in Phase
   Each message is posted once per thread, which the `slack_posts` claim table guarantees.
 - Failed-delivery alerts now include staff replies (`author = 'human'`). Outside WhatsApp's 24-hour window, the thread gets a plain
   note saying a template is needed.
-- `/health` reports `slack` (auth.test) only while the inbox module is on, so deployments without the module are unaffected.
 - Every Slack call in the reply path is wrapped. If Slack is down, customer replies and email/WhatsApp staff alerts still go out, and the error
   is recorded in `decisions.staff_alert.errors`.
+
+### Phase 2b (Slack control panel)
+
+- **Config:** `slackAdminChannelId` and `slackAdmins` are optional in the schema, so a half-filled config still loads.
+  `npm run setup` refuses to run without them, and without `SLACK_BOT_TOKEN` and `SLACK_SIGNING_SECRET` (`slackConfigProblems`
+  and `envChecks`). The engine's placeholder config ships `C0000000000` / `U0000000000`, and setup flags these as placeholders.
+- **What happens inline in the webhook:** settings modal submissions are validated and saved there, because only an inline answer can show an
+  error next to the field. Saving is one quick `settings` write plus an audit row. Opening a modal is inline too (the 3-second
+  `trigger_id`). Policy Approve/Reject, broadcast sends, imports and App Home publishes run in the background task.
+- **Broadcasts run at most once.** The confirm event is claimed (marked processed) before the send, so a task retry can never message every
+  contact twice. If a send crashes partway, the admin channel gets no result, and the audit row shows who started it.
+- **Modules:** only modules built into the deployment (`client/config.ts` `modules`) can be switched on from Slack. The website accepted any
+  module name.
+- **Alerts:** the old incoming-webhook path is replaced by the bot posting to the admin channel (`src/alerts/slack.ts`, same function
+  names). Handoff alerts: when the inbox module is on, the conversation's thread is the Slack alert and the admin channel is not posted to as
+  well. Otherwise the admin channel gets the reason and summary, the same as the email.
+- **Alert links:** the links in alerts (the email, and the WhatsApp alert template's third value) now open Slack
+  (`https://slack.com/app_redirect?channel=…`): the inbox channel if there is one, else the admin channel. There is no settings page to link to.
+- **Weekly report:** it is posted to the admin channel, and emailed too when email sending is set up. Without email it is now a setup warning,
+  not an error.
+- **`/support order <number>`** reads the locally synced `store_orders` (what the Orders page showed), not the live store, so it answers within
+  Slack's 3 seconds and identity rules are not involved.
+- **`/health`** reports `slack` (auth.test) whenever a bot token is set (Slack is required now), not only with the inbox module.
+- **Policy edit modal:** the body is split at paragraph boundaries into inputs of at most 3000 characters each (Slack's limit), up to
+  40 parts. Saving joins them with blank lines and puts the article back to draft (unchanged rule: re-approval is needed).
+- **Non-admins:** a click in App Home re-publishes Home with "Only admins can do this". A click in a channel gets an ephemeral reply.
+  A forged modal submission gets a field error. All three are audited as `denied`.
+- **Contact import** (the Broadcasts page's text box) becomes `npm run contacts:import <file>`. Pasting phone lists into Slack is error-prone,
+  and it is a one-off job for the person setting up.
+
+#### Parity: every page and action of the old website
+
+| Old website | Now |
+| --- | --- |
+| `/login`, `/logout`, admin password, `set-password`, sign-in rate limit (`login_failures`) | Gone. Slack's own sign-in; only `slackAdmins` may change things |
+| Policies page: list | `/support policies` (counts, and posts any unposted drafts); cards in the admin channel |
+| Approve / Back to draft / Archive | Card buttons **Approve** / **Back to draft** / **Reject** (= archived) / **Restore as draft** |
+| Edit article | Card button **Edit** opens a modal (split into 3000-character parts) |
+| Import (URL or pasted text) | `/support import <url>` (admins); `npm run kb:import url|text|pdf` for text and PDF |
+| Settings: mode | App Home → Mode → modal |
+| Settings: modules | App Home → Modules → modal (built-in modules only) |
+| Settings: business hours | App Home → Business hours → modal (empty timezone = always open) |
+| Orders: COD timing and payment names | App Home → Cash on delivery → modal |
+| Orders: cart reminder template | App Home → Abandoned carts → modal |
+| Orders: recent COD orders and carts, sync problems | `/support order <number>`; sync problems in App Home status and `/support status` |
+| Broadcasts: audience counts | Shown in the New broadcast modal |
+| Broadcasts: send | App Home → New broadcast (or `/support broadcast`) → count → second confirm (admins) |
+| Broadcasts: import contacts | `npm run contacts:import <file>` (CLI) |
+| Activity page | `/support activity` (latest 15: intent, decision, reason) |
+| Alert links to the settings page | Links open the Slack channel |
+| Welcome menu | Shown in App Home. It was never editable on the website (set via the `settings` table), and that is unchanged |
 
 ## Blocked: needs Sam's decision
 
@@ -52,3 +102,5 @@ None so far.
   (`customer-sp-02.vercel.app`) would then alert "+920000000000". Before merging, either keep the test deployment on `main`
   as is, or move it to its own client repo per the new model.
 - Locally, `src/knowledge/undici-global-fetch.test.ts` fails only because this machine runs Node 26 (CI and production run 24).
+- Placeholders now include the Slack ids too, so the live test deployment also needs real `slackAdminChannelId` / `slackAdmins` (and a Slack
+  app with the `/support` command) before it can run this version; the old `SLACK_WEBHOOK_URL` there is no longer read.

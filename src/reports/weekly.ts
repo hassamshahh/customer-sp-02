@@ -46,7 +46,7 @@ export function worthSending(stats: WeeklyStats): boolean {
 export function weeklyReportText(
   businessName: string,
   stats: WeeklyStats,
-  settingsLink: string,
+  slackLink: string,
 ): { subject: string; body: string } {
   const lines = [
     `Here is what the assistant did for ${businessName} in the last 7 days.`,
@@ -62,6 +62,6 @@ export function weeklyReportText(
       lines.push(`• ${ESCALATION_LABEL[r.reason as EscalationReason] ?? r.reason}: ${r.count}`);
     }
   }
-  lines.push("", `Open the settings page: ${settingsLink}`);
+  lines.push("", `Settings and policies are in Slack: ${slackLink}`);
   return { subject: `${businessName}: your week with the assistant`, body: lines.join("\n") };
 }

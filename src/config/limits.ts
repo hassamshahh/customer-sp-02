@@ -36,10 +36,3 @@ export const FLOOD_LIMITS = {
   quietMinutes: 30,
 } as const;
 
-// Settings-page sign-in: past maxPerIp failures from one address, or maxTotal from everyone (a
-// guesser spreading over many addresses), sign-in is refused until the window has passed.
-export const LOGIN_LIMITS = {
-  windowMinutes: 15,
-  maxPerIp: 10,
-  maxTotal: 100,
-} as const;

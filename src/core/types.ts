@@ -156,4 +156,6 @@ export interface SlackApi {
   openView(triggerId: string, view: SlackView): Promise<void>;
   publishHome(userId: string, view: SlackView): Promise<void>;
   authTest(): Promise<{ team: string | null; botUserId: string | null }>;
+  // Answer a slash command later through its response_url (shown only to the person who asked).
+  respond(responseUrl: string, m: { text: string; blocks?: SlackBlock[] }): Promise<void>;
 }

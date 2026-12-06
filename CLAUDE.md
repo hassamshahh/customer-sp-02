@@ -29,13 +29,17 @@ always data (`client/config.ts` or the `settings` table), never a code edit.
 ## How it runs
 
 - **Webhooks:** a small Hono app on Vercel. Routes verify the signature on the raw body, store the
-  message, trigger a Trigger.dev task, then answer 2xx. No UI except the settings page.
+  message, trigger a Trigger.dev task, then answer 2xx. No HTML pages at all: only `/webhooks/*`
+  and the JSON `/health`.
 - **Jobs:** Trigger.dev v4 tasks do the slow work (AI reply, order lookup, sending, sync, COD,
   broadcasts, weekly report, self-healing sweep). Schedules are declared in code.
 - **Database:** one plain Postgres per client (Supabase or Neon). Single-tenant: no `workspace_id`,
   no RLS, no auth tables. Forward-only SQL in `migrations/`.
-- **Settings page:** server-rendered HTML on the same Vercel app, one admin password per client,
-  for the client's day-to-day (approve policies, broadcasts, shadow/autopilot, hours, modules).
+- **Slack is the control panel (required):** the client's own Slack app. App Home shows the state and
+  opens modals (mode, hours, modules, COD, carts, broadcasts) that write the `settings` table; policy
+  drafts are approved in the admin channel; `/support status|activity|order|policies|import|broadcast`.
+  Only `slackAdmins` may change things; every change is audited in `staff_actions`. With the
+  `slack_inbox` module, handoffs are threads staff work in. There is no website and no admin password.
 - **AI:** Anthropic API. Model names live in `src/config/models.ts` only.
 
 ## Non-negotiable invariants (ported; do not work around — raise instead)
@@ -82,8 +86,10 @@ src/outreach/     consent (STOP/JOIN) and broadcasts.
 src/alerts/       staff handoff alerts, owner alerts, /health checks.
 src/reports/      weekly report.
 src/jobs/         plain job functions + tasks.ts (every Trigger.dev task and schedule).
-src/webhooks/     Hono webhook app + server.ts (composes webhooks, /health and the settings page).
-src/admin/        settings page (server-rendered HTML).
+src/webhooks/     Hono webhook app + server.ts (composes webhooks and /health); slack.ts (Slack routes).
+src/integrations/slack/  Slack Web API over fetch, request verification, a fake for tests/demo.
+src/slack-inbox/  the inbox module: handoff threads, take over / send suggestion / resolve, staff replies.
+src/slack-admin/  the control panel: App Home, settings modals, policy review, broadcasts, /support.
 src/setup/        what `npm run setup` checks.
 src/server.ts     the Vercel entry (default-exports the Hono app).
 trigger.config.ts Trigger.dev project config (TRIGGER_PROJECT_REF).
@@ -111,7 +117,9 @@ npm run typecheck
 npm test            # embedded PostgreSQL, never a real database
 npm run db:migrate  # apply migrations to DATABASE_URL
 npm run setup       # check env, migrate, register WhatsApp webhook, create templates
-npm run kb:import   # import a client's policies into draft articles
+npm run kb:import   # import a client's policies into draft articles (posted to Slack for approval)
+npm run contacts:import  # add opted-in broadcast contacts from a phone,name file
+npm run check:boundary   # client repos: fails if anything outside client/ differs from the engine release
 npm run test-chat   # talk to the pipeline in the terminal
 npm run demo        # whole client end to end: local PG, stand-in Meta/Resend/Shopify, scripted AI; free
 npm run evals       # golden set; watch false auto-replies (must stay 0); costs money — ask first
@@ -129,4 +137,6 @@ npm run evals       # golden set; watch false auto-replies (must stay 0); costs 
 - [x] 7b. Readiness (2026-12-05): failed-delivery staff alerts, owner alerts by WhatsApp, /health
       `processing`, sweep resilience, flood guard, login rate limit, live setup preflight (Meta IDs and
       token, Trigger.dev env, deployed secrets), Node pinned to 24.
+- [x] v1.1 2. Slack inbox module (`slack_inbox`): handoff threads, take over, send suggestion, staff replies.
+- [x] v1.1 2b. Slack control panel; settings website, admin login and incoming-webhook alerts removed.
 - [ ] 8. First client.

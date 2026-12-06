@@ -19,7 +19,7 @@
     "kb:import": "tsx scripts/kb-import.ts",
     "test-chat": "tsx scripts/test-chat.ts",
     "demo": "tsx scripts/demo.ts",
-    "set-password": "tsx scripts/set-password.ts"
+    "contacts:import": "tsx scripts/contacts-import.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.127.0",

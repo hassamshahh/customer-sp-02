@@ -11,6 +11,14 @@ appointments). See `UPGRADING.md` → "v1.1.0" for env vars, migrations, templat
 
 - Engine vs client repo: `.engine-version`, `npm run check:boundary` (in CI), placeholders in
   `client/config.ts` that setup refuses to run with, `UPGRADING.md`, handover docs.
+- Slack inbox module (`slack_inbox`): a thread per handed-off conversation with the transcript; Take
+  over, Send suggestion (confirm modal), Resolve; staff replies in the thread go to the customer; every
+  staff action audited (`staff_actions`). Migration 0006.
+- Slack control panel (required): App Home, settings modals, policy review in the admin channel,
+  broadcasts with a confirm step, `/support` commands; admins only (`slackAdmins`). Owner alerts,
+  failed deliveries and the weekly report post to the admin channel. Removed: the settings website,
+  admin login, `set-password`, `login_failures` (migration 0007), the incoming-webhook Slack alerts.
+  Added `npm run contacts:import`.
 
 ## v1.0.0
 

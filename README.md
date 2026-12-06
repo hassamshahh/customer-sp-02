@@ -10,12 +10,12 @@ kept intact (see `CLAUDE.md`).
 
 ## Per-client setup (short version — full checklist in `docs/new-client.md`)
 
-1. Copy this repo. Edit `client/config.ts` (business name, languages, staff, handoff, modules).
-2. Create the client's accounts: Postgres (Supabase/Neon), Trigger.dev, Vercel, Anthropic; plus
+1. Copy this repo. Edit `client/config.ts` (business name, languages, staff, handoff, modules, Slack channels and admins).
+2. Create the client's accounts: Postgres (Supabase/Neon), Trigger.dev, Vercel, Anthropic, a Slack app (required: the control panel); plus
    WhatsApp and/or email as needed. Put the secrets in `.env`.
 3. `npm install && npm run setup -- --check`, then `npm run setup` (migrates, creates the
    WhatsApp templates, prints the webhook addresses).
-4. `npm run kb:import <url|pdf|file>` to draft their policies; approve them on the settings page.
+4. `npm run kb:import <url|pdf|file>` to draft their policies; approve them in the Slack admin channel.
 5. Deploy: Vercel serves `src/server.ts`; `npx trigger.dev deploy` ships the jobs and schedules.
    Point the WhatsApp and email webhooks at it, and an uptime monitor at `/health`.
 6. Run in **shadow mode** first (AI suggests, staff send); switch to autopilot once it looks right.

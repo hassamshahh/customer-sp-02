@@ -85,7 +85,8 @@ export async function handleInboundMessage(db: pg.Pool, messageId: string, deps:
   // achieved is audited with the decision (invariant 6).
   let staffAlert: NotifyResult | null = null;
   const handoff = result.outcome.decision !== "auto_reply" && !result.quiet;
-  if (handoff && deps.notify !== null) staffAlert = await notifyStaffOfHandoff(result.outcome, deps.notify ?? {});
+  // With the inbox, the conversation's thread is the Slack alert, so the admin channel is not posted to as well.
+  if (handoff && deps.notify !== null) staffAlert = await notifyStaffOfHandoff(result.outcome, inbox ? { ...deps.notify, postSlack: null } : (deps.notify ?? {}));
   // With the Slack inbox, the handoff also opens (or continues) the conversation's thread.
   if (handoff && inbox) {
     const err = await slackSafely("handoff", () => postHandoff(db, inbox, { conversationId: result.conversationId, decisionId: result.recorded.decisionId }));
