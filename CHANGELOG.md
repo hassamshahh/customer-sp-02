@@ -25,6 +25,12 @@ appointments). See `UPGRADING.md` → "v1.1.0" for env vars, migrations, templat
 - Industry packs (`src/verticals/`): e-commerce specifics (order intents, order gates, order prompt text, order-cancel
   keywords) moved out of core into the `ecommerce` pack with no behaviour change (prompts byte-identical). New config
   field `industry` (default `"ecommerce"`).
+- Clinic pack (`industry: "clinic"`): appointment booking, rescheduling and cancelling on Google Calendar
+  through fixed offers the patient confirms with a button (new invariant 10: confirmed, idempotent,
+  audited in `appointment_actions`); mandatory escalation of any clinical question and of emergencies
+  (fixed emergency message with the clinic's number); deposits escalate; no clinical content in alerts,
+  the Slack parent card or the CRM. Module `appointment_reminders` (24h and 2h templates with
+  Confirm/Reschedule/Cancel). Migration 0009, `GOOGLE_SERVICE_ACCOUNT_EMAIL`/`_KEY`, clinic golden set.
 
 ## v1.0.0
 

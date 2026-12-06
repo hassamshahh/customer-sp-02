@@ -56,6 +56,11 @@ const EnvSchema = z.object({
   // HubSpot private app token (module crm_sync): scopes crm.objects.contacts.read/write.
   HUBSPOT_ACCESS_TOKEN: nonEmpty.optional(),
 
+  // Google Calendar (clinic pack): a service account's email and private key (the PEM from its JSON
+  // key file; "\n" escapes are accepted). Each calendar is shared with the service account.
+  GOOGLE_SERVICE_ACCOUNT_EMAIL: nonEmpty.optional(),
+  GOOGLE_SERVICE_ACCOUNT_KEY: nonEmpty.optional(),
+
   // The public URL of this deployment (webhooks, /health); setup checks it answers.
   SITE_URL: nonEmpty.optional(),
 });

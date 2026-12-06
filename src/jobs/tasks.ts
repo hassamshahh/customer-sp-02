@@ -13,6 +13,7 @@ import { handleSlackEvent } from "./handle-slack-event.ts";
 import { runSweep } from "./sweep.ts";
 import { sendWeeklyReport } from "./weekly-report.ts";
 import { runCrmSync } from "../crm/sync.ts";
+import { runAppointmentReminders } from "./appointment-reminders.ts";
 
 // One customer message: pipeline, send, staff alert. Queued by the webhook after the message is
 // stored. Retries are safe: a message already decided is skipped, and the audit row and its
@@ -62,6 +63,13 @@ export const ownerAlertsTask = schedules.task({
   id: "owner-alerts",
   cron: "*/15 * * * *",
   run: () => recordJobRun(getPool(), "owner-alerts", () => runOwnerAlerts(getPool())),
+});
+
+// Appointment reminders (clinic, module appointment_reminders), 24 h and 2 h before.
+export const appointmentRemindersTask = schedules.task({
+  id: "appointment-reminders",
+  cron: "*/10 * * * *",
+  run: () => recordJobRun(getPool(), "appointment-reminders", () => runAppointmentReminders(getPool())),
 });
 
 // Monday morning in the business's own timezone.

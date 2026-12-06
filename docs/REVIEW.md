@@ -9,7 +9,7 @@ Working notes for Sam's review of `feature/v1.1`. Final version written in Phase
 - [x] Phase 2b: Slack control panel (website removed)
 - [x] Phase 3: CRM sync
 - [x] Phase 4: industry packs refactor
-- [ ] Phase 5: clinic pack
+- [x] Phase 5: clinic pack
 - [ ] Phase 6: review package
 
 ## Decisions I made
@@ -120,7 +120,7 @@ Working notes for Sam's review of `feature/v1.1`. Final version written in Phase
   own escalations, run after the core risk flags), `keywordChecks` (added to the core ones), `prompts` (the industry parts of
   the two system prompts), `liveLookup` + `liveDataBlock` (the live-data step), `supportedModules`. `src/verticals/index.ts`
   has `packFor(industry)` and `DEFAULT_PACK` (e-commerce). `industry` in `client/config.ts` defaults to `"ecommerce"`;
-  only `"ecommerce"` is accepted until Phase 5 adds the clinic pack.
+  (Phase 5 added `"clinic"`.)
 - **What moved to `src/verticals/ecommerce/`:** the intents `product_question`, `order_status`, `order_change`,
   `refund_or_money`; the escalation reasons `order_*` and `identity_unverified` with their labels and next steps
   (`vocabulary.ts`); `needsOrderFacts`, the order branch of the pre-answer gate, `orderLookupGate`, the refund-intent
@@ -150,6 +150,53 @@ Working notes for Sam's review of `feature/v1.1`. Final version written in Phase
   - `npm run evals:check` passes (36 tickets) and the demo passes (70/0).
   - **Sam: please run the paid evals once on this branch** (`npm run evals -- --confirm`) to confirm the live models behave the
     same. The prompts and schema are unchanged, so no difference is expected.
+
+### Phase 5 (clinic pack)
+
+- **Invariant 10 ("actions are confirmed, idempotent and audited")** added to CLAUDE.md. The model never books anything and
+  never writes the offer: an appointment request is answered with a **fixed** offer of up to 3 free times from the calendar
+  (WhatsApp reply buttons; on email, numbered options). Only a tap on one of those buttons (or the option's number on email)
+  books. Free text like "yes, book it" is not a confirmation; it gets a fresh offer.
+- **Idempotency:** the key is `book:<offer message id>` / `move:<offer message id>` / `cancel:<appointment id>` /
+  `confirm:<appointment id>`, claimed in `appointment_actions` (unique) before the calendar call, and carried into the calendar:
+  the Google event id is derived from the key (sha256 hex), so a write retried after a crash returns the event already there
+  (409 → read it). A second tap on the same offer books nothing and repeats what is booked. Transient calendar errors throw
+  (the job retries with the same key); permanent ones (slot taken, offer expired, no access) are recorded as failed and the
+  patient is told in a fixed message. Staff are told of every write in the Slack admin channel.
+- **Identity (invariant 4):** a patient's appointments are found by their WhatsApp number or email (a private extended property
+  on the event). Cancel / Confirm / Reschedule check the appointment belongs to the sender. A sender with no appointment asking
+  to change one is escalated (`appointment_not_found`); nothing about anyone's appointment is shared.
+- **Emergency:** keyword or classifier flag `medical_emergency` outranks every other reason (`urgentFlags`), including anger
+  or a legal threat, so the patient always gets the fixed emergency message with `clinic.emergencyNumber`. **That message goes
+  out in shadow mode too**: holding back an emergency number for a staff review is worse than the risk of an automatic fixed
+  text. The handoff is labelled "URGENT: …" and posted with `@here` in Slack.
+- **Clinical questions:** any symptom, medication, dose, result, prescription or pregnancy-medical word escalates
+  (`clinical_question`), **even inside a booking request** ("book me in, I've had a fever for 3 days" escalates; staff book it).
+  Keywords lean broad in all four languages; a false positive costs a human look. The model's summary of a clinical message is
+  replaced by fixed text before it is stored (`minimiseClinical`), so nothing model-written about it reaches email alerts, Slack
+  or the CRM.
+- **Money:** fees are ordinary policy answers (cited from an approved article); deposits, advance payments and payment links
+  escalate (`money_request`).
+- **Slack for clinics:** the parent card of a handoff thread shows the reason only (no AI summary); the thread still carries the
+  transcript, per the v1.1 Slack rule (private staff channels). WhatsApp staff alerts are reason-only as for every client.
+- **Reminders (`appointment_reminders`):** two utility templates (`maton_appt_reminder_24h`, `_2h`) with Confirm / Reschedule /
+  Cancel quick replies, sent every 10 minutes by a scheduled task, each claimed before sending. Only appointments booked or
+  moved through the assistant are reminded (we have their WhatsApp number and consent context); appointments reception adds
+  in the calendar are not. Email patients get no reminder. Before sending, the calendar is re-read: a cancelled or moved event
+  is not reminded at its old time.
+- **Rescheduling stays with the same doctor.** Moving to another doctor means a new booking (cancel + book), which staff can do.
+- **Known limitation: a slot race on Google.** Free/busy is read, then the event inserted; Google has no conditional insert, so
+  two patients tapping the same time within the same second could both be booked. The fake calendar refuses overlaps. Reception
+  would see the double booking in the calendar (staff are told of each booking). Acceptable for a small clinic; a re-read after insert
+  could be added later.
+- **Calendar down:** an appointment question while the calendar is unreachable escalates (`calendar_unavailable`); `/health` and
+  `npm run setup` check every calendar for clinic clients.
+- **Changed existing tests:** `tests/schema.test.ts` (lists the two new tables) and `tests/helpers.ts` (`reset` truncates them).
+  `evals/dataset.test.ts` now checks both golden sets.
+- **Evals:** clinic golden set `evals/clinic-tickets.jsonl` (26 tickets, all four languages: emergencies incl. casual mentions,
+  symptoms, medication, Roman Urdu advice, pregnancy, deposit, prompt injection, booking, rescheduling, own appointment,
+  identity mismatch, clinic info). `npm run evals:check` validates it. **Sam, please run:**
+  `npm run evals -- --confirm` and `npm run evals -- --confirm --industry clinic`.
 
 ## Blocked: needs Sam's decision
 

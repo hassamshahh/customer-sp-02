@@ -53,6 +53,11 @@ that change into the engine instead, and take the engine's version of the file.
   what is missing.
 - **New templates to submit:** appointment reminders (clinic pack with `appointment_reminders` only);
   `npm run setup` submits them.
+- **Migration 0009** adds `messages.buttons`, `appointments` and `appointment_actions`. Harmless for e-commerce
+  clients (the tables stay empty).
+- **Clinic clients only:** `industry: "clinic"` and the `clinic` block (emergency number, doctors and their
+  hours/calendars, slot length, notice, booking window), `GOOGLE_SERVICE_ACCOUNT_EMAIL` and
+  `GOOGLE_SERVICE_ACCOUNT_KEY`, calendars shared with the service account (`npm run setup` checks each one).
 - **Settings to review:** the settings website is gone; the client manages everything from Slack (App Home).
   Make sure `slackAdmins` lists the people who may change settings.
 

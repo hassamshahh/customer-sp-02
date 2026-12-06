@@ -225,17 +225,17 @@ export async function recordOutcome(db: pg.Pool, messageId: string, outcome: Out
     const decisionId = inserted.rows[0]!.id;
     const outboundMessageIds: string[] = [];
 
-    const addOutbound = async (body: string) => {
+    const addOutbound = async (body: string, buttons?: { id: string; title: string }[]) => {
       const status = channel === "test_chat" ? "delivered" : "pending";
       const out = await client.query<{ id: string }>(
-        "insert into messages (conversation_id, channel, direction, author, body, delivery_status) values ($1,$2,'outbound','ai',$3,$4) returning id",
-        [conversationId, channel, body, status],
+        "insert into messages (conversation_id, channel, direction, author, body, delivery_status, buttons) values ($1,$2,'outbound','ai',$3,$4,$5) returning id",
+        [conversationId, channel, body, status, buttons?.length ? JSON.stringify(buttons) : null],
       );
       outboundMessageIds.push(out.rows[0]!.id);
     };
 
     if (outcome.decision === "auto_reply") {
-      await addOutbound(outcome.reply);
+      await addOutbound(outcome.reply, outcome.buttons);
     } else if (outcome.decision === "escalate" && outcome.holdingText) {
       await addOutbound(outcome.holdingText);
     }

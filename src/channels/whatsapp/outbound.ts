@@ -85,6 +85,25 @@ export function classifyGraphError(status: number, error: GraphError | undefined
   throw new PermanentSendError(`WhatsApp rejected this message: ${detail}`, "rejected");
 }
 
+// A text message, or (with buttons) an interactive message with up to 3 reply buttons. Meta caps an
+// interactive body at 1024 characters and a button title at 20.
+export function whatsappMessagePayload(to: string, body: string, buttons: OutboundMessage["buttons"]) {
+  if (buttons?.length) {
+    return {
+      messaging_product: "whatsapp",
+      recipient_type: "individual",
+      to,
+      type: "interactive",
+      interactive: {
+        type: "button",
+        body: { text: capBody(body, 1024) },
+        action: { buttons: buttons.slice(0, 3).map((b) => ({ type: "reply", reply: { id: b.id, title: b.title.slice(0, 20) } })) },
+      },
+    };
+  }
+  return { messaging_product: "whatsapp", recipient_type: "individual", to, type: "text", text: { preview_url: false, body: capBody(body) } };
+}
+
 export class WhatsAppSender implements ChannelSender {
   readonly channel = "whatsapp";
 
@@ -120,13 +139,7 @@ export class WhatsAppSender implements ChannelSender {
       response = await this.fetchImpl(graphUrl(phoneNumberId), {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${accessToken}` },
-        body: JSON.stringify({
-          messaging_product: "whatsapp",
-          recipient_type: "individual",
-          to,
-          type: "text",
-          text: { preview_url: false, body: capBody(message.body) },
-        }),
+        body: JSON.stringify(whatsappMessagePayload(to, message.body, message.buttons)),
         signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
       });
     } catch (error) {

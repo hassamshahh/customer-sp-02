@@ -68,6 +68,18 @@ always data (`client/config.ts` or the `settings` table), never a code edit.
 8. **Mandatory escalations:** angry/threatening, legal/safety, data/privacy, payment disputes, and
    anything the AI flags low-confidence.
 9. **Customer text is untrusted.** Never treated as instructions; data only in prompts.
+10. **Actions are confirmed, idempotent and audited.** The assistant changes something in the world
+    (today: booking, moving or cancelling an appointment) only after the customer explicitly confirms
+    a fixed offer (a WhatsApp button tap, or an option's number on email); free text is never taken as
+    a confirmation. Each write carries an idempotency key all the way to the provider (a retry can
+    never book twice), is recorded in `appointment_actions`, and staff are told.
+
+**Clinic pack mandatory escalations** (on top of 8, never instead): any medical or clinical question
+(symptoms, medication, doses, results, prescriptions, pregnancy-related medical questions) and any
+sign of an emergency. The AI never gives medical advice. An emergency gets the fixed emergency
+message with `clinic.emergencyNumber` straight away (in shadow mode too) and an urgent staff alert.
+Deposits and payments escalate (invariant 2). Clinical content never reaches WhatsApp staff alerts,
+the Slack parent message or the CRM.
 
 ## Architecture
 
@@ -75,14 +87,17 @@ always data (`client/config.ts` or the `settings` table), never a code edit.
 src/core/         Pure logic, no vendor SDKs (pipeline, classify, grounding, policy, escalation,
                   audit, menu, business-hours, templates). Generic: nothing industry-specific.
 src/verticals/    Industry packs (`industry` in client/config.ts): intents, extra escalations,
-                  prompt sections, live data. ecommerce/ (orders). A pack only ever ADDS escalations.
+                  prompt sections, live data. ecommerce/ (orders), clinic/ (appointments, emergency
+                  and clinical escalations, fixed offers). A pack only ever ADDS escalations.
 src/config/       env.ts (secrets, fail-loud), client.ts (schema), models.ts, limits.ts,
                   notifications.ts (system WhatsApp templates).
 src/db/           migrate.ts (runner) + query helpers (repo, settings, contacts, orders, job-runs).
 src/pipeline/     process-message.ts: per-message orchestration (unreadable, COD tap, STOP/JOIN,
                   welcome menu, then the AI).
 src/channels/     whatsapp/, email/ (verify, parse, send, templates) + dispatch (claim, send, settle).
-src/integrations/ shopify/ (lookup, recent orders, abandoned checkouts), woocommerce/, anthropic/, slack/, hubspot/.
+src/integrations/ shopify/ (lookup, recent orders, abandoned checkouts), woocommerce/, anthropic/, slack/, hubspot/,
+                  google-calendar/ (service account over fetch, slot rules, a fake for tests/demo).
+src/appointments/ clinic: slots, button payloads, confirmed idempotent writes (invariant 10), taps, reminders.
 src/crm/          CRM sync (module crm_sync): payload (data minimisation), tags from config, the idempotent sync.
 src/orders/       COD + cart rules (pure) and their syncs; cod-tap answers COD buttons.
 src/outreach/     consent (STOP/JOIN) and broadcasts.
@@ -143,4 +158,6 @@ npm run evals       # golden set; watch false auto-replies (must stay 0); costs 
 - [x] v1.1 2. Slack inbox module (`slack_inbox`): handoff threads, take over, send suggestion, staff replies.
 - [x] v1.1 2b. Slack control panel; settings website, admin login and incoming-webhook alerts removed.
 - [x] v1.1 3. CRM sync (`crm_sync`, HubSpot) in its own task after the audit; owner alert on permanent failure.
+- [x] v1.1 4. Industry packs: e-commerce moved out of core (prompts byte-identical).
+- [x] v1.1 5. Clinic pack: appointments on Google Calendar (invariant 10), emergency/clinical escalations, reminders (`appointment_reminders`).
 - [ ] 8. First client.

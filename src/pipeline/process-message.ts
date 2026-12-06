@@ -31,6 +31,9 @@ import { holdingReply } from "../core/templates.ts";
 import { codTapOutcome } from "../orders/cod-tap.ts";
 import { floodedWindow } from "../core/flood.ts";
 import { FLOOD_LIMITS } from "../config/limits.ts";
+import { appointmentChoice, appointmentTapOutcome, latestOffer } from "../appointments/tap.ts";
+import type { ClinicSettings } from "../appointments/live.ts";
+import { postToSlack } from "../alerts/slack.ts";
 
 function lastCustomerText(history: TranscriptMessage[]): string {
   return [...history].reverse().find((m) => m.author === "customer")?.body ?? "";
@@ -62,6 +65,13 @@ export function unavailableModels(error: unknown): Pick<PipelineDeps, "classifie
   return { classifier: { classify: fail }, answerer: { answer: fail } };
 }
 
+// The pipeline's deps plus what the clinic's appointment taps need (absent elsewhere).
+export type ProcessDeps = PipelineDeps & {
+  clinic?: ClinicSettings | null;
+  // Tells staff about an appointment write; defaults to the Slack admin channel.
+  notifyStaff?: (text: string) => Promise<unknown>;
+};
+
 export type ProcessResult =
   | { status: "skipped"; reason: "already_decided" | "paused" | "not_inbound" }
   // quiet: handed to a person without a new staff alert (a flood already alerted on this conversation).
@@ -70,7 +80,7 @@ export type ProcessResult =
 export async function processInboundMessage(
   db: pg.Pool,
   messageId: string,
-  deps: PipelineDeps = defaultDeps(),
+  deps: ProcessDeps = defaultDeps(),
   now: Date = new Date(),
 ): Promise<ProcessResult> {
   const message = await getMessage(db, messageId);
@@ -137,6 +147,35 @@ export async function processInboundMessage(
     });
   }
 
+  // An appointment choice (a button tap, or an emailed option number) is answered by fixed rules, not
+  // the AI, and is the patient's explicit confirmation of the write (invariant 10; see appointments/tap).
+  if (deps.clinic && deps.appointments && conversation) {
+    const offer = await latestOffer(db, message.conversation_id);
+    const choice = appointmentChoice({ channel: message.channel, buttonPayload: message.button_payload, body: latest }, offer);
+    if (choice) {
+      const { rows } = await db.query<{ customer_name: string }>("select customer_name from conversations where id = $1", [conversation.id]);
+      const tap = await appointmentTapOutcome(
+        {
+          db,
+          calendar: deps.appointments,
+          clinic: deps.clinic.config,
+          timezone: deps.clinic.timezone,
+          notifyStaff: deps.notifyStaff ?? ((text) => postToSlack(text)),
+          conversationId: message.conversation_id,
+          channel: message.channel,
+          senderHandle: conversation.customer_handle,
+          patientName: rows[0]?.customer_name ?? null,
+          mode,
+          transcript: history,
+          now,
+        },
+        choice,
+        offer,
+      );
+      return record(tap);
+    }
+  }
+
   // A tap on a COD confirmation button is answered by fixed rules, not the AI (see cod-tap).
   if (modules.includes("cod") && message.channel === "whatsapp" && message.button_payload) {
     const tap = await codTapOutcome(db, {
@@ -200,6 +239,7 @@ export async function processInboundMessage(
       articles,
       senderHandle: conversation?.customer_handle ?? null,
       afterHours: opening,
+      now,
     },
     deps,
   );

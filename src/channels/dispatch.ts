@@ -30,7 +30,7 @@ export function liveSenders(db: pg.Pool): Senders {
 
 export type DispatchOutcome = { messageId: string; result: "delivered" | "failed" | "deferred"; detail?: string };
 
-type PendingRow = { id: string; channel: Channel; body: string };
+type PendingRow = { id: string; channel: Channel; body: string; buttons: { id: string; title: string }[] | null };
 
 async function claim(db: pg.Pool, id: string): Promise<boolean> {
   const { rowCount } = await db.query(
@@ -73,7 +73,7 @@ export async function dispatchPendingOutbound(
   const conversation = await getConversation(db, conversationId);
   if (!conversation) return [];
   const { rows: pending } = await db.query<PendingRow>(
-    "select id, channel, body from messages where conversation_id = $1 and direction = 'outbound'" +
+    "select id, channel, body, buttons from messages where conversation_id = $1 and direction = 'outbound'" +
       " and delivery_status = 'pending' order by created_at",
     [conversationId],
   );
@@ -100,6 +100,7 @@ export async function dispatchPendingOutbound(
       replyToRfcId: thread.rfcMessageId,
       senderName: row.channel === "email" ? emailSender().name : null,
       connectionAddress: row.channel === "email" ? `${emailInbound().localPart}@${emailInbound().domain}` : null,
+      buttons: row.buttons,
     };
     try {
       const sent = await sender.send(message);

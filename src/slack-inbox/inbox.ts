@@ -24,7 +24,10 @@ import {
 // also has a live thread in the feed channel. Nothing here may block or fail a customer reply:
 // callers catch, and record what failed.
 
-export type InboxSettings = NonNullable<ClientConfig["slackInbox"]> & { businessName: string };
+// minimal (clinic pack): the parent card shows the reason only, never the AI summary or what the
+// patient wants, so no clinical content sits in a channel's message list (the thread still has the
+// transcript, as for every handoff).
+export type InboxSettings = NonNullable<ClientConfig["slackInbox"]> & { businessName: string; minimal?: boolean };
 
 export type Inbox = { slack: SlackApi; settings: InboxSettings };
 
@@ -32,13 +35,13 @@ export type Inbox = { slack: SlackApi; settings: InboxSettings };
 export async function activeInbox(
   db: pg.Pool,
   slack: SlackApi | null | undefined,
-  config: Pick<ClientConfig, "modules" | "slackInbox" | "businessName"> = clientConfig,
+  config: Pick<ClientConfig, "modules" | "slackInbox" | "businessName"> & Partial<Pick<ClientConfig, "industry">> = clientConfig,
 ): Promise<Inbox | null> {
   if (!config.modules.includes("slack_inbox") || !config.slackInbox) return null;
   if (!(await getEnabledModules(db)).includes("slack_inbox")) return null;
   const api = slack === undefined ? liveSlack() : slack;
   if (!api) return null;
-  return { slack: api, settings: { ...config.slackInbox, businessName: config.businessName } };
+  return { slack: api, settings: { ...config.slackInbox, businessName: config.businessName, minimal: config.industry === "clinic" } };
 }
 
 export function liveSlack(): SlackApi | null {
@@ -97,16 +100,21 @@ export async function mirrorMessages(db: pg.Pool, inbox: Inbox, conversationId: 
   }
 }
 
-export function cardFor(conversation: InboxConversation, decision: Awaited<ReturnType<typeof decisionCard>>, businessName: string): HandoffCard {
+export function cardFor(
+  conversation: InboxConversation,
+  decision: Awaited<ReturnType<typeof decisionCard>>,
+  settings: Pick<InboxSettings, "businessName" | "minimal">,
+): HandoffCard {
+  const minimal = settings.minimal === true;
   return {
-    businessName,
+    businessName: settings.businessName,
     conversationId: conversation.id,
     decisionId: decision?.decisionId ?? null,
     channel: conversation.channel,
     customerName: conversation.customer_name,
     reasonLabel: decision?.reasonLabel ?? "needs a person",
-    summary: decision?.summary ?? null,
-    customerWants: decision?.customerWants ?? null,
+    summary: minimal ? null : (decision?.summary ?? null),
+    customerWants: minimal ? null : (decision?.customerWants ?? null),
     hasSuggestion: Boolean(decision?.suggestion?.trim()),
     state: conversation.taken_over_name ? { kind: "taken_over", by: conversation.taken_over_name } : { kind: "open" },
   };
@@ -117,7 +125,7 @@ export function cardFor(conversation: InboxConversation, decision: Awaited<Retur
 export async function postHandoff(db: pg.Pool, inbox: Inbox, input: { conversationId: string; decisionId: string }): Promise<{ channel: string; ts: string }> {
   const conversation = await inboxConversation(db, input.conversationId);
   if (!conversation) throw new Error(`conversation ${input.conversationId} not found`);
-  const card = cardFor(conversation, await decisionCard(db, input.decisionId), inbox.settings.businessName);
+  const card = cardFor(conversation, await decisionCard(db, input.decisionId), inbox.settings);
   const blocks = handoffBlocks(card);
   const text = handoffText(card);
 

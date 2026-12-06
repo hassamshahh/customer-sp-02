@@ -88,7 +88,7 @@ async function refreshCards(deps: ActionDeps, conversation: InboxConversation, s
   const { db, inbox } = deps;
   if (conversation.slack_channel_id && conversation.slack_thread_ts) {
     const decision = conversation.slack_thread_decision_id ? await decisionCard(db, conversation.slack_thread_decision_id) : null;
-    const card = { ...cardFor(conversation, decision, inbox.settings.businessName), state };
+    const card = { ...cardFor(conversation, decision, inbox.settings), state };
     await inbox.slack.updateMessage({ channel: conversation.slack_channel_id, ts: conversation.slack_thread_ts, text: handoffText(card), blocks: handoffBlocks(card) });
   }
   if (conversation.slack_feed_channel_id && conversation.slack_feed_ts) {

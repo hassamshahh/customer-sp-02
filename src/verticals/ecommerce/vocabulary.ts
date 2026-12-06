@@ -12,7 +12,13 @@ export const ECOMMERCE_INTENTS = [
   "greeting_or_thanks",
   "other",
 ] as const;
-export type EcommerceIntent = "product_question" | "order_status" | "order_change" | "refund_or_money";
+export type EcommerceIntent =
+  | "policy_question"
+  | "product_question"
+  | "order_status"
+  | "order_change"
+  | "refund_or_money"
+  | "complaint";
 
 export type EcommerceReason =
   | "order_lookup_unavailable"

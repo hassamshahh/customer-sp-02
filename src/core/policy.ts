@@ -3,6 +3,7 @@
 import type { CitationCheck } from "./grounding";
 import type { Classification, Confidence, Intent, RiskFlag } from "./types";
 import { ECOMMERCE_REASON_LABEL, type EcommerceReason } from "../verticals/ecommerce/vocabulary.ts";
+import { CLINIC_REASON_LABEL, type ClinicReason } from "../verticals/clinic/vocabulary.ts";
 
 // Reasons every industry has; each pack adds its own (src/verticals/*/vocabulary.ts).
 export type CoreEscalationReason =
@@ -24,7 +25,7 @@ export type CoreEscalationReason =
   | "missed_message"
   | "system_error";
 
-export type EscalationReason = CoreEscalationReason | EcommerceReason;
+export type EscalationReason = CoreEscalationReason | EcommerceReason | ClinicReason;
 
 export const ESCALATION_LABEL: Record<EscalationReason, string> = {
   money_request: "Refund, cancellation, discount or compensation request (always handled by a person)",
@@ -34,6 +35,7 @@ export const ESCALATION_LABEL: Record<EscalationReason, string> = {
   payment_dispute: "Payment dispute",
   prompt_injection: "Message tried to manipulate the AI",
   ...ECOMMERCE_REASON_LABEL,
+  ...CLINIC_REASON_LABEL,
   usage_limit_reached: "This month's AI allowance is used up, so a person answers",
   unreadable_message: "Customer sent something the AI can't read (a photo, voice note, location or file)",
   message_flood: "Messages are arriving faster than a person types, which looks like an automated loop",
@@ -47,7 +49,8 @@ export const ESCALATION_LABEL: Record<EscalationReason, string> = {
   system_error: "Something went wrong while processing this message",
 };
 
-// Order of precedence when several apply: the most serious reason is shown to staff.
+// Order of precedence when several apply: the most serious reason is shown to staff. A pack's
+// urgentFlags come before these, its extraFlags after.
 const FLAG_PRECEDENCE: RiskFlag[] = [
   "angry_or_threatening",
   "legal_or_safety",
@@ -70,6 +73,10 @@ export type PreAnswerContext = {
 export type PreAnswerRules = {
   // Intents that always carry a risk flag (e-commerce: refund_or_money is a money request).
   intentFlags: Partial<Record<Intent, RiskFlag>>;
+  // The pack's own flags, more serious than every core flag (clinic: medical_emergency) or less
+  // (clinic: clinical_question). Either way they escalate before any pack rule or answer.
+  urgentFlags?: RiskFlag[];
+  extraFlags?: RiskFlag[];
   // The pack's own escalations, checked after the risk flags and before the knowledge check.
   // Null lets the message through.
   preAnswer(classification: Classification, context: { liveDataConnected: boolean }): Gate | null;
@@ -86,7 +93,8 @@ export function preAnswerGate(
   const intentFlag = rules.intentFlags[classification.intent];
   if (intentFlag) flags.add(intentFlag);
 
-  const flag = FLAG_PRECEDENCE.find((f) => flags.has(f));
+  const precedence = [...(rules.urgentFlags ?? []), ...FLAG_PRECEDENCE, ...(rules.extraFlags ?? [])];
+  const flag = precedence.find((f) => flags.has(f));
   if (flag) return { escalate: true, reason: flag };
 
   const packGate = rules.preAnswer(classification, { liveDataConnected: context.liveDataConnected });
@@ -146,6 +154,9 @@ export function shouldSuggest(reason: EscalationReason): boolean {
     reason !== "message_flood" &&
     // Found late by the sweep: a person replies; no model is run for it.
     reason !== "missed_message" &&
-    reason !== "customer_asked_for_person"
+    reason !== "customer_asked_for_person" &&
+    // The AI gives no medical advice, not even as a draft for staff (clinic pack).
+    reason !== "medical_emergency" &&
+    reason !== "clinical_question"
   );
 }

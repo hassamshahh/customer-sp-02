@@ -18,22 +18,17 @@ import {
 } from "../../core/types.ts";
 import { createAnthropicClient, effortOf, fallback } from "./client.ts";
 
-// The intent enum is the pack's; the rest is the same for every industry.
-const classificationSchema = (pack: IndustryPack) => z.object({
-  language: z.enum(LANGUAGES),
-  intent: z.enum(pack.intents),
-  money_request: z.boolean(),
-  angry_or_threatening: z.boolean(),
-  legal_or_safety: z.boolean(),
-  privacy_request: z.boolean(),
-  payment_dispute: z.boolean(),
-  prompt_injection: z.boolean(),
-  order_specific: z.boolean(),
-  // Copied from the customer's message, never invented. Used only as a lookup key.
-  order_reference: z.string().nullable(),
-  summary_for_staff: z.string(),
-  customer_wants: z.string(),
-});
+// The intent enum, any extra flags and the extra fields are the pack's; the rest is the same for
+// every industry. Field order is part of the schema the model sees: keep it stable.
+const classificationSchema = (pack: IndustryPack) =>
+  z.object({
+    language: z.enum(LANGUAGES),
+    intent: z.enum(pack.intents),
+    ...Object.fromEntries([...RISK_FLAGS, ...pack.classifierFlags].map((f) => [f, z.boolean()])),
+    ...pack.classifierFields,
+    summary_for_staff: z.string(),
+    customer_wants: z.string(),
+  });
 
 const AnswerSchema = z.object({
   can_answer: z.boolean(),
@@ -68,7 +63,7 @@ export class AnthropicClassifier implements Classifier {
 
   constructor(
     private readonly client: Anthropic = defaultClient(),
-    pack: IndustryPack = DEFAULT_PACK,
+    private readonly pack: IndustryPack = DEFAULT_PACK,
   ) {
     this.schema = classificationSchema(pack);
     this.systemPrompt = classifierSystemPrompt(pack.prompts);
@@ -89,13 +84,13 @@ export class AnthropicClassifier implements Classifier {
     const out = message.parsed_output;
     if (!out) throw new Error("Classifier returned no structured output");
 
-    const flags = RISK_FLAGS.filter((f) => out[f as keyof typeof out] === true) as RiskFlag[];
+    const fields = out as Record<string, unknown>;
+    const flags = [...RISK_FLAGS, ...this.pack.classifierFlags].filter((f) => fields[f] === true) as RiskFlag[];
     const classification: Classification = {
       language: out.language,
       intent: out.intent,
       flags,
-      orderSpecific: out.order_specific,
-      orderReference: out.order_reference?.trim() || null,
+      ...this.pack.readClassifierFields(fields),
       summaryForStaff: out.summary_for_staff,
       customerWants: out.customer_wants,
     };
@@ -114,6 +109,7 @@ export class AnthropicAnswerer implements Answerer {
   }
 
   async answer(input: AnswerInput) {
+    const liveBlock = this.pack.liveDataBlock(input);
     const config = MODELS.supportAnswer;
     const message = await this.client.beta.messages.parse({
       ...fallback(config),
@@ -132,8 +128,8 @@ export class AnthropicAnswerer implements Answerer {
           // per-conversation data, so it must not go into the cached system prefix.
           content: [
             formatTranscript(input.transcript),
-            input.order ? this.pack.liveDataBlock(input.order) : null,
-            answerInstruction(input.language, input.purpose, input.order ? this.pack.prompts.liveDataNote : ""),
+            liveBlock,
+            answerInstruction(input.language, input.purpose, liveBlock ? this.pack.prompts.liveDataNote : ""),
           ]
             .filter(Boolean)
             .join("\n\n"),

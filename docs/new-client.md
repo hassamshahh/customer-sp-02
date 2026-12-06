@@ -41,6 +41,30 @@ and all of their accounts and data. Nothing is shared between clients.
 | `slackAdmins` | **Required, at least one.** Slack member ids (`U…`, profile → ⋮ → Copy member ID) of who may change settings, approve policies and send broadcasts. Everyone in the channels can handle conversations. |
 | `slackInbox` | With `slack_inbox`: `{ channelId: "C…", mirrorAll: false }` for the handoff threads (and `feedChannelId` with `mirrorAll: true`). |
 
+### Clinics (`industry: "clinic"`)
+
+| Field | What to put |
+| --- | --- |
+| `industry` | `"clinic"`. Modules allowed: `email`, `broadcasts`, `welcome_menu`, `weekly_report`, `slack_inbox`, `crm_sync`, `appointment_reminders` (no orders, COD or carts). |
+| `clinic.emergencyNumber` | The number patients are told to call in an emergency (e.g. `1122`, or the clinic's emergency line). Sent in a fixed message, in shadow mode too. |
+| `clinic.doctors` | Per doctor: an `id` (slug, e.g. `dr-sana`), the `name` patients see, the weekdays (`0` = Sunday) and `open`/`close` (HH:MM, local time), and the `calendarId` of their Google calendar. |
+| `clinic.sharedCalendarId` | Instead of one calendar per doctor: one calendar for the clinic (events name the doctor). |
+| `clinic.slotMinutes`, `bufferMinutes`, `minNoticeMinutes`, `bookingDays`, `offerHours` | Defaults 20, 0, 120, 14, 24: slot length, gap between slots, earliest bookable time, how far ahead, how long an offer of times stays valid. |
+
+Calendar setup (in the clinic's own Google account):
+
+1. Google Cloud console → a project → enable the **Google Calendar API**.
+2. IAM → Service accounts → create one (no roles needed) → Keys → Add key → JSON. Put `client_email`
+   in `GOOGLE_SERVICE_ACCOUNT_EMAIL` and `private_key` in `GOOGLE_SERVICE_ACCOUNT_KEY`.
+3. In Google Calendar, share each doctor's calendar (or the shared one) with that email:
+   **Make changes to events**. Copy each calendar's id (Settings → Integrate calendar).
+4. `npm run setup` reads every calendar and fails on one it cannot reach.
+
+Reception keeps using the calendar as before: anything they add there is busy for the assistant. Only
+appointments the assistant booked or moved get reminders (with `appointment_reminders`, two WhatsApp
+templates that setup submits). Medical questions and emergencies always go to staff; tell the clinic
+someone must watch the Slack inbox during opening hours (emergency handoffs are posted with `@here`).
+
 ## 3. Create the client's accounts
 
 Create each on the client's own account (or one you transfer to them at handover):

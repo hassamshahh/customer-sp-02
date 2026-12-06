@@ -44,8 +44,10 @@ export type HandoffCard = {
 
 const CHANNEL_NAME: Record<string, string> = { whatsapp: "WhatsApp", email: "Email", test_chat: "Test chat" };
 
+// An urgent reason (clinic: a possible emergency) notifies everyone active in the channel.
 export function handoffText(card: HandoffCard): string {
-  return mrkdwnEscape(`${card.businessName}: a conversation needs a person (${card.reasonLabel})`);
+  const text = mrkdwnEscape(`${card.businessName}: a conversation needs a person (${card.reasonLabel})`);
+  return card.reasonLabel.startsWith("URGENT") ? `<!here> ${text}` : text;
 }
 
 export function handoffBlocks(card: HandoffCard): SlackBlock[] {

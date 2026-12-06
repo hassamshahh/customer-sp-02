@@ -5,9 +5,9 @@
 // control panel in Slack — not here.
 import { z } from "zod";
 import { LANGUAGES } from "../core/types.ts";
-import { INDUSTRIES } from "../verticals/industries.ts";
+import { INDUSTRIES, INDUSTRY_MODULES } from "../verticals/industries.ts";
 
-export const MODULES = ["orders", "email", "cod", "broadcasts", "carts", "welcome_menu", "weekly_report", "slack_inbox", "crm_sync"] as const;
+export const MODULES = ["orders", "email", "cod", "broadcasts", "carts", "welcome_menu", "weekly_report", "slack_inbox", "crm_sync", "appointment_reminders"] as const;
 export type ModuleName = (typeof MODULES)[number];
 
 // How each module is named to the client (Slack App Home, settings).
@@ -21,6 +21,7 @@ export const MODULE_LABELS: Record<ModuleName, string> = {
   weekly_report: "Weekly email report",
   slack_inbox: "Slack inbox (handle conversations in Slack)",
   crm_sync: "CRM sync (HubSpot)",
+  appointment_reminders: "Appointment reminders (24 h and 2 h)",
 };
 
 const StaffContact = z.object({
@@ -35,12 +36,50 @@ const SlackChannelId = z.string().trim().regex(/^[CG][A-Z0-9]{6,}$/, "a Slack ch
 // A Slack member id (U… or W…, from the person's profile → "Copy member ID"), not their @name.
 const SlackUserId = z.string().trim().regex(/^[UW][A-Z0-9]{6,}$/, "a Slack member id like U0123ABCD, not the @name");
 
+const HHMM = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "a time like 09:00");
+
+// A doctor who takes appointments. Hours are the same on each working day (0 = Sunday … 6 = Saturday),
+// in the client's timezone. calendarId: this doctor's Google calendar; leave it out to use the
+// clinic's sharedCalendarId.
+const Doctor = z
+  .object({
+    id: z.string().trim().regex(/^[a-z0-9-]{1,40}$/, "lowercase letters, digits and dashes, e.g. dr-ayesha"),
+    name: z.string().trim().min(1),
+    calendarId: z.string().trim().min(1).optional(),
+    days: z.array(z.number().int().min(0).max(6)).min(1),
+    open: HHMM,
+    close: HHMM,
+  })
+  .refine((d) => d.open < d.close, { message: "close must be after open" });
+
+// The clinic pack's settings (required when industry is "clinic").
+const Clinic = z
+  .object({
+    // Sent, fixed and never model-written, to anyone whose message suggests an emergency.
+    emergencyNumber: z.string().trim().min(2),
+    sharedCalendarId: z.string().trim().min(1).optional(),
+    doctors: z.array(Doctor).min(1),
+    // Slot rules: length of an appointment, the gap kept after each, how soon and how far ahead a
+    // patient may book, and how long an offer of times stays valid.
+    slotMinutes: z.number().int().min(5).max(240).default(20),
+    bufferMinutes: z.number().int().min(0).max(120).default(0),
+    minNoticeMinutes: z.number().int().min(0).max(10_080).default(120),
+    bookingDays: z.number().int().min(1).max(90).default(14),
+    offerHours: z.number().int().min(1).max(72).default(24),
+  })
+  .refine((c) => c.sharedCalendarId || c.doctors.every((d) => d.calendarId), {
+    message: "give each doctor a calendarId, or set sharedCalendarId",
+  })
+  .refine((c) => new Set(c.doctors.map((d) => d.id)).size === c.doctors.length, { message: "doctor ids must be unique" });
+export type ClinicConfig = z.infer<typeof Clinic>;
+
 export const ClientConfigSchema = z.object({
   // Shown to no customer; used in staff alerts, the weekly report and Slack.
   businessName: z.string().trim().min(1),
   // Which industry pack the support pipeline uses (src/verticals/): its intents, extra escalations,
   // prompts and live data. Defaults to e-commerce, the behaviour before industry packs existed.
   industry: z.enum(INDUSTRIES).default("ecommerce"),
+  clinic: Clinic.optional(),
   // Reply in the customer's language; this lists the ones this business supports.
   languages: z.array(z.enum(LANGUAGES)).min(1),
   timezone: z.string().trim().min(1), // IANA, e.g. "Asia/Karachi"
@@ -99,6 +138,15 @@ export const ClientConfigSchema = z.object({
         .default([]),
     })
     .optional(),
+}).superRefine((c, ctx) => {
+  if (c.industry === "clinic" && !c.clinic) {
+    ctx.addIssue({ code: "custom", path: ["clinic"], message: 'industry "clinic" needs the clinic settings (emergencyNumber, doctors)' });
+  }
+  for (const m of c.modules) {
+    if (!INDUSTRY_MODULES[c.industry].includes(m)) {
+      ctx.addIssue({ code: "custom", path: ["modules"], message: `module ${m} is not available for industry ${c.industry}` });
+    }
+  }
 });
 
 export type ClientConfig = z.infer<typeof ClientConfigSchema>;

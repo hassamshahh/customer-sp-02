@@ -43,7 +43,7 @@ describe("e-commerce pack prompts are byte-identical to v1.0", () => {
 describe("industry pack selection", () => {
   it("e-commerce is the default pack and the default industry", () => {
     expect(DEFAULT_PACK).toBe(ecommercePack);
-    expect(packFor("ecommerce")).toBe(ecommercePack);
+    expect(packFor({ industry: "ecommerce", timezone: "Asia/Karachi" })).toBe(ecommercePack);
     const parsed = ClientConfigSchema.parse({
       businessName: "Shop",
       languages: ["en"],
@@ -124,10 +124,10 @@ describe("e-commerce rules live in the pack, not in core", () => {
 
   it("no live lookup without an order lookup, a reference, or an order question", async () => {
     const orders = { lookup: async () => ({ outcome: "not_found" as const }) };
-    const ctx = { orders, senderHandle: null };
+    const ctx = { orders, appointments: null, senderHandle: null, now: new Date() };
     expect(await ecommercePack.liveLookup(cls({}), ctx)).toEqual({ kind: "none" });
     expect(await ecommercePack.liveLookup(cls({ intent: "order_status" }), ctx)).toEqual({ kind: "none" });
-    expect(await ecommercePack.liveLookup(cls({ intent: "order_status", orderReference: "1" }), { orders: null, senderHandle: null })).toEqual({ kind: "none" });
+    expect(await ecommercePack.liveLookup(cls({ intent: "order_status", orderReference: "1" }), { orders: null, appointments: null, senderHandle: null, now: new Date() })).toEqual({ kind: "none" });
     expect(await ecommercePack.liveLookup(cls({ intent: "order_status", orderReference: "1" }), ctx)).toEqual({
       kind: "escalate",
       reason: "order_not_found",

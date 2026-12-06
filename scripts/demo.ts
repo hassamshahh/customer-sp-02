@@ -35,6 +35,11 @@ import { HubSpotCrm } from "../src/integrations/hubspot/client.ts";
 import { runCrmSync } from "../src/crm/sync.ts";
 import { syncCodOrders } from "../src/orders/cod-sync.ts";
 import { createServer } from "../src/webhooks/server.ts";
+import type { ClinicConfig } from "../src/config/client.ts";
+import { FakeCalendar } from "../src/integrations/google-calendar/fake.ts";
+import { slotRules } from "../src/integrations/google-calendar/rules.ts";
+import { clinicPack } from "../src/verticals/clinic/pack.ts";
+import { sendAppointmentReminders } from "../src/appointments/reminders.ts";
 
 // ---------------------------------------------------------------------------------------------
 // Environment: dummy values only. Every real credential is removed first.
@@ -135,6 +140,9 @@ globalThis.fetch = (async (input: RequestInfo | URL, init: RequestInit = {}) => 
           (c.parameters ?? []).map((p) => p.text ?? p.payload),
         );
         sent.push({ kind: "whatsapp_template", to: body.to, summary: `template ${body.template.name} [${params.join(" | ")}]`, raw: body });
+      } else if (body.type === "interactive") {
+        const titles = (body.interactive.action?.buttons ?? []).map((b: { reply: { title: string } }) => b.reply.title);
+        sent.push({ kind: "whatsapp_text", to: body.to, summary: `${body.interactive.body?.text ?? ""} [buttons: ${titles.join(" | ")}]`, raw: body });
       } else {
         sent.push({ kind: "whatsapp_text", to: body.to, summary: body.text?.body ?? JSON.stringify(body), raw: body });
       }
@@ -754,6 +762,96 @@ try {
   const note = String(hubspotNotes[0]?.properties.hs_note_body);
   console.log(`   note: ${note.replace(/<br>/g, " | ")}`);
   check("the outcome and reason label, and no transcript (sendTranscript is off)", note.includes("Handed to a person") && !note.includes("Transcript:"));
+
+  // ===========================================================================================
+  section("13. Clinic pack (stand-in calendar): booking, a reminder with Reschedule, a clinical question");
+  // The same engine with industry "clinic": a doctor open every day, so the demo finds times whenever it runs.
+  const demoClinic: ClinicConfig = {
+    emergencyNumber: "1122",
+    doctors: [{ id: "dr-sana", name: "Dr Sana Malik", calendarId: "sana@example.com", days: [0, 1, 2, 3, 4, 5, 6], open: "08:00", close: "20:00" }],
+    slotMinutes: 20, bufferMinutes: 0, minNoticeMinutes: 120, bookingDays: 14, offerHours: 24,
+  };
+  const TZ = "Asia/Karachi";
+  const calendar = new FakeCalendar(slotRules(demoClinic, TZ));
+  const clinicStaff: string[] = [];
+  const clinicClassifier: Classifier = {
+    classify: async ({ transcript }) => {
+      const t = lastCustomer(transcript);
+      const base: Classification = { ...scriptedClassification(t), orderSpecific: false, orderReference: null };
+      if (/ibuprofen|tablet|fever/i.test(t)) return { classification: { ...base, intent: "clinical_question", flags: ["clinical_question"] }, usage };
+      return { classification: { ...base, intent: "appointment_booking", appointmentSpecific: false, doctor: null, preferredDay: null }, usage };
+    },
+  };
+  const neverAnswers: Answerer = { answer: async () => { throw new Error("the clinic demo never asks the answerer"); } };
+  const clinicDeps = {
+    classifier: clinicClassifier, answerer: neverAnswers, pack: clinicPack(demoClinic, TZ), orders: null,
+    appointments: calendar, clinic: { config: demoClinic, timezone: TZ }, notifyStaff: async (t: string) => void clinicStaff.push(t),
+  };
+  const clinicDrain = async () => {
+    const results: HandleResult[] = [];
+    for (let id = queue.shift(); id; id = queue.shift()) results.push(await handleInboundMessage(db, id, { pipeline: clinicDeps, inbox: null }));
+    return results;
+  };
+  const MARIAM = "923451230000";
+
+  step("A patient asks for an appointment: the reply is a fixed offer of free times, as buttons");
+  mark = sent.length;
+  await text(MARIAM, "Mariam", "Hi, I'd like to book an appointment please");
+  await clinicDrain();
+  out = showSent(mark);
+  const offer = out.find((m) => m.to === MARIAM && (m.raw as { type?: string }).type === "interactive");
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const buttons: { reply: { id: string; title: string } }[] = (offer?.raw as any)?.interactive?.action?.buttons ?? [];
+  check("an offer with three time buttons, and nothing booked yet", buttons.length === 3 && calendar.events.size === 0);
+
+  step("She taps the second time: that tap is the confirmation");
+  mark = sent.length;
+  const choice = buttons[1]!.reply;
+  await whatsapp(MARIAM, "Mariam", { type: "interactive", interactive: { type: "button_reply", button_reply: { id: choice.id, title: choice.title } } });
+  await clinicDrain();
+  out = showSent(mark);
+  check("booked in the calendar once, and she is told", calendar.events.size === 1 && out.some((m) => m.to === MARIAM && m.summary.startsWith("Booked:")));
+  const actions = (await db.query<{ action: string; status: string; staff_notified: boolean }>("select action, status, staff_notified from appointment_actions")).rows;
+  check("audited with an idempotency key, staff told", actions.length === 1 && actions[0]?.status === "done" && actions[0].staff_notified && clinicStaff.length === 1);
+  console.log(`   staff: ${clinicStaff[0]}`);
+
+  step("Tomorrow's reminder goes out; she taps Reschedule, then a new time");
+  // Booked earlier for ~23 hours from now (an appointment made last week), so the 24-hour reminder is due.
+  const soon = Math.ceil((Date.now() + 23 * 3_600_000) / 1_200_000) * 1_200_000;
+  const existing = calendar.add({ doctorId: "dr-sana", start: new Date(soon).toISOString(), end: new Date(soon + 1_200_000).toISOString(), patientHandle: MARIAM, patientName: "Mariam" });
+  await db.query(
+    "insert into appointments (provider_id, doctor_id, starts_at, ends_at, patient_handle, patient_name, created_at) values ($1, 'dr-sana', $2, $3, $4, 'Mariam', now() - interval '7 days')",
+    [existing.id, existing.start, existing.end, MARIAM],
+  );
+  const reminders: { to: string; name: string; buttonPayloads?: string[] }[] = [];
+  const reminderRun = await sendAppointmentReminders(db, { config: demoClinic, timezone: TZ }, "Demo Clinic", {
+    calendar, templateReady: async () => ({ ready: true }), sendTemplate: async (s) => (reminders.push(s), { providerMessageId: `wamid.rem.${reminders.length}` }),
+  });
+  console.log(`   reminders: ${JSON.stringify(reminderRun)}; ${reminders.map((s) => s.name).join(", ")}`);
+  check("one 24-hour reminder with Confirm / Reschedule / Cancel", reminders.length === 1 && reminders[0]?.buttonPayloads?.length === 3);
+  const reschedule = reminders[0]?.buttonPayloads?.[1] ?? "";
+  mark = sent.length;
+  await whatsapp(MARIAM, "Mariam", { type: "button", button: { payload: reschedule, text: "Reschedule" } });
+  await clinicDrain();
+  out = showSent(mark);
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const moves: { reply: { id: string; title: string } }[] = (out.find((m) => (m.raw as { type?: string }).type === "interactive")?.raw as any)?.interactive?.action?.buttons ?? [];
+  check("new times offered, nothing moved yet", moves.length === 3 && calendar.events.get(existing.id)?.start === existing.start);
+  mark = sent.length;
+  await whatsapp(MARIAM, "Mariam", { type: "interactive", interactive: { type: "button_reply", button_reply: { id: moves[0]!.reply.id, title: moves[0]!.reply.title } } });
+  await clinicDrain();
+  out = showSent(mark);
+  check("moved in the calendar, and she is told", calendar.events.get(existing.id)?.start !== existing.start && out.some((m) => m.summary.startsWith("Done:")));
+
+  step("A medication question: never answered by the assistant");
+  mark = sent.length;
+  const NOOR = "923459870000";
+  await text(NOOR, "Noor", "Can I take ibuprofen with my blood pressure tablets?");
+  r = await clinicDrain();
+  console.log(`   ${describe(r[0])}`);
+  out = showSent(mark);
+  check("handed to staff as a clinical question", reasonOf(r[0]) === "clinical_question");
+  check("the patient gets only the fixed holding message", !out.some((m) => m.to === NOOR && /ibuprofen/i.test(m.summary)));
 } catch (error) {
   console.error("\nThe demo stopped with an error:", error);
   failed.push(`error: ${(error as Error).message}`);

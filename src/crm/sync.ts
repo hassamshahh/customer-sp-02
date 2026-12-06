@@ -130,7 +130,7 @@ export async function runCrmSync(
     await db.query("update crm_syncs set contact_id = $2 where decision_id = $1", [decisionId, contact.id]);
     if (!r.note_id) {
       const transcript = config.sendTranscript ? await transcriptUpTo(db, r.conversation_id, r.message_id) : null;
-      const note = await crm.logConversation(contact.id, crmEntry(r, { sendTranscript: config.sendTranscript, industry: deps.industry ?? "ecommerce", transcript }));
+      const note = await crm.logConversation(contact.id, crmEntry(r, { sendTranscript: config.sendTranscript, industry: deps.industry ?? clientConfig.industry, transcript }));
       await db.query("update crm_syncs set note_id = $2 where decision_id = $1", [decisionId, note.id]);
     }
     await crm.setTags(contact.id, crmTags(config.tags, r, contact.created));

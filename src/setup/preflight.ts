@@ -14,6 +14,8 @@ import type { Check } from "./checks.ts";
 import { slackSignature } from "../integrations/slack/verify.ts";
 import { SlackWebApi } from "../integrations/slack/client.ts";
 import { HubSpotCrm } from "../integrations/hubspot/client.ts";
+import { GoogleCalendar, serviceAccountFromEnv } from "../integrations/google-calendar/client.ts";
+import type { ClientConfig } from "../config/client.ts";
 
 type Fetch = typeof fetch;
 type GraphError = { message?: string; code?: number; error_subcode?: number; error_user_msg?: string };
@@ -235,6 +237,30 @@ export async function checkSlackApp(e: Pick<Env, "SLACK_BOT_TOKEN">, fetchImpl: 
   } catch (error) {
     return [{ level: "error", message: `SLACK_BOT_TOKEN is not accepted by Slack (${(error as Error).message}). Reinstall the app to the workspace and copy the Bot User OAuth Token.` }];
   }
+}
+
+// Clinic: the service account can read every configured calendar (read-only; nothing is written).
+export async function checkCalendars(
+  e: Pick<Env, "GOOGLE_SERVICE_ACCOUNT_EMAIL" | "GOOGLE_SERVICE_ACCOUNT_KEY">,
+  c: Pick<ClientConfig, "clinic" | "timezone">,
+  fetchImpl: Fetch = fetch,
+): Promise<Check[]> {
+  const account = serviceAccountFromEnv(e.GOOGLE_SERVICE_ACCOUNT_EMAIL, e.GOOGLE_SERVICE_ACCOUNT_KEY);
+  if (!account || !c.clinic) return [];
+  const out: Check[] = [];
+  for (const doctor of c.clinic.doctors) {
+    const one = { ...c.clinic, doctors: [doctor] };
+    try {
+      await new GoogleCalendar(one, c.timezone, account, fetchImpl).ping();
+      out.push({ level: "ok", message: `Google Calendar: ${doctor.name}'s calendar is readable` });
+    } catch (error) {
+      out.push({
+        level: "error",
+        message: `Google Calendar (${doctor.name}): ${(error as Error).message}. Share the calendar with ${account.email} ("Make changes to events").`,
+      });
+    }
+  }
+  return out;
 }
 
 // HubSpot (module crm_sync): the private app token works (a read-only call; nothing is written).

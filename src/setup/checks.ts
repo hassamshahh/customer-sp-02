@@ -1,6 +1,13 @@
 import type { ClientConfig } from "../config/client.ts";
 import type { Env } from "../config/env.ts";
-import { COD_TEMPLATE, OWNER_ALERT_TEMPLATE, WHATSAPP_ALERT_TEMPLATE } from "../config/notifications.ts";
+import {
+  APPOINTMENT_REMINDER_24H_TEMPLATE,
+  APPOINTMENT_REMINDER_2H_TEMPLATE,
+  COD_TEMPLATE,
+  OWNER_ALERT_TEMPLATE,
+  WHATSAPP_ALERT_TEMPLATE,
+  type SYSTEM_TEMPLATES,
+} from "../config/notifications.ts";
 
 // What `npm run setup` checks before touching anything: which environment variables this client's
 // configuration needs, given the modules it is built with and how staff are alerted. Pure, so the
@@ -14,7 +21,7 @@ const missing = (e: Env, keys: (keyof Env)[]) => keys.filter((k) => !e[k]);
 export function usesWhatsApp(e: Env, c: ClientConfig): boolean {
   return (
     Boolean(e.WHATSAPP_PHONE_NUMBER_ID || e.WHATSAPP_ACCESS_TOKEN || e.OPERATOR_ALERT_WHATSAPP) ||
-    c.modules.some((m) => m === "cod" || m === "carts" || m === "broadcasts") ||
+    c.modules.some((m) => m === "cod" || m === "carts" || m === "broadcasts" || m === "appointment_reminders") ||
     c.staff.some((s) => s.whatsapp)
   );
 }
@@ -63,6 +70,15 @@ export function envChecks(e: Env, c: ClientConfig): Check[] {
   }
 
   if (c.modules.includes("crm_sync")) need(["HUBSPOT_ACCESS_TOKEN"], "CRM sync (module crm_sync) needs the HubSpot private app token");
+
+  // Clinic: appointments come from Google Calendar; without it every appointment request goes to a
+  // person, which is safe but not what a clinic deploys this for.
+  if (c.industry === "clinic") {
+    need(["GOOGLE_SERVICE_ACCOUNT_EMAIL", "GOOGLE_SERVICE_ACCOUNT_KEY"], "The clinic pack books appointments in Google Calendar and needs the service account");
+    if (e.GOOGLE_SERVICE_ACCOUNT_KEY && !e.GOOGLE_SERVICE_ACCOUNT_KEY.includes("PRIVATE KEY")) {
+      out.push({ level: "error", message: "GOOGLE_SERVICE_ACCOUNT_KEY must be the private_key from the service account's JSON key (-----BEGIN PRIVATE KEY-----…)." });
+    }
+  }
 
   const sendsEmail = Boolean((e.RESEND_API_KEY || e.POSTMARK_SERVER_TOKEN) && e.EMAIL_FROM_ADDRESS);
   // Slack is required: it is the team's control panel (there is no website), and the admin channel
@@ -114,9 +130,10 @@ function ownerAlertsByWhatsApp(e: Partial<Env>, c: ClientConfig): boolean {
 
 // The WhatsApp templates this deployment sends, so setup creates exactly those.
 export function templatesNeeded(c: ClientConfig, e: Partial<Env> = {}) {
-  const list: (typeof WHATSAPP_ALERT_TEMPLATE | typeof COD_TEMPLATE | typeof OWNER_ALERT_TEMPLATE)[] = [];
+  const list: (typeof SYSTEM_TEMPLATES)[number][] = [];
   if (c.staff.some((s) => s.whatsapp)) list.push(WHATSAPP_ALERT_TEMPLATE);
   if (c.modules.includes("cod")) list.push(COD_TEMPLATE);
+  if (c.modules.includes("appointment_reminders")) list.push(APPOINTMENT_REMINDER_24H_TEMPLATE, APPOINTMENT_REMINDER_2H_TEMPLATE);
   if (ownerAlertsByWhatsApp(e, c)) list.push(OWNER_ALERT_TEMPLATE);
   return list;
 }

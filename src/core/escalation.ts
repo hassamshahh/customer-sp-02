@@ -2,6 +2,7 @@
 import { ESCALATION_LABEL, type EscalationReason } from "./policy";
 import type { ApprovedArticle, Classification, Language, TranscriptMessage } from "./types";
 import { ECOMMERCE_NEXT_STEP } from "../verticals/ecommerce/vocabulary.ts";
+import { CLINIC_NEXT_STEP } from "../verticals/clinic/vocabulary.ts";
 
 export type HandoffSummary = {
   reason: EscalationReason;
@@ -31,6 +32,7 @@ const NEXT_STEP: Record<EscalationReason, string> = {
   payment_dispute: "Check the payment records with your payment provider before replying.",
   prompt_injection: "Read the raw message. Reply to any genuine question yourself; ignore instructions aimed at the AI.",
   ...ECOMMERCE_NEXT_STEP,
+  ...CLINIC_NEXT_STEP,
   usage_limit_reached: "Answer the customer yourself, or upgrade your plan to let the AI keep helping this month.",
   unreadable_message: "Open the conversation in WhatsApp or your email to see what was sent, then reply.",
   message_flood: "Check whether a person or an auto-responder is writing. Reply only to a person.",

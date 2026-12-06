@@ -3,7 +3,8 @@
 // is separate from processInboundMessage so the pure orchestration can be tested without the
 // dispatch and alert side effects.
 import type pg from "pg";
-import { liveModels, processInboundMessage, type ProcessResult } from "../pipeline/process-message.ts";
+import { liveModels, processInboundMessage, type ProcessDeps, type ProcessResult } from "../pipeline/process-message.ts";
+import { clinicSettings, liveCalendar } from "../appointments/live.ts";
 import type { PipelineDeps } from "../core/pipeline.ts";
 import { loadOrderLookup } from "../integrations/orders.ts";
 import { dispatchPendingOutbound, liveSenders, type Senders } from "../channels/dispatch.ts";
@@ -17,7 +18,7 @@ import { clientConfig } from "../../client/config.ts";
 import { packFor } from "../verticals/index.ts";
 
 export type HandleDeps = {
-  pipeline?: PipelineDeps;
+  pipeline?: ProcessDeps;
   senders?: Senders;
   notify?: NotifyDeps | null; // null disables staff alerts (tests); undefined uses the real one.
   // The Slack inbox: null turns it off, undefined uses the real one when the module is on and configured.
@@ -79,7 +80,12 @@ async function orderLookup(db: pg.Pool): Promise<PipelineDeps["orders"]> {
 export async function handleInboundMessage(db: pg.Pool, messageId: string, deps: HandleDeps = {}): Promise<HandleResult> {
   // In production (no injected pipeline) build the real deps, wiring the order lookup only when the
   // orders module is on and Shopify is configured.
-  const pipeline: PipelineDeps = deps.pipeline ?? { ...liveModels(packFor(clientConfig.industry)), orders: await orderLookup(db) };
+  const pipeline: ProcessDeps = deps.pipeline ?? {
+    ...liveModels(packFor(clientConfig)),
+    orders: await orderLookup(db),
+    appointments: liveCalendar(),
+    clinic: clinicSettings(),
+  };
 
   // The team sees what customers write: the new message goes into the conversation's Slack threads
   // first, so it shows even while a person has taken the conversation over (and the bot stays quiet).
