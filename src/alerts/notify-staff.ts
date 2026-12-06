@@ -35,11 +35,12 @@ export function reachedStaff(result: NotifyResult): boolean {
   return result.emails + result.whatsapps + (result.slack ?? 0) > 0;
 }
 
-export async function notifyStaffOfHandoff(outcome: Outcome, deps: NotifyDeps = {}): Promise<NotifyResult> {
-  return notifyStaff(buildStaffAlert({ businessName: clientConfig.businessName, outcome, link: staffAlertLink() }), deps);
+// link: the conversation's own Slack thread when the inbox opened one, else the channel.
+export async function notifyStaffOfHandoff(outcome: Outcome, deps: NotifyDeps = {}, link: string = staffAlertLink()): Promise<NotifyResult> {
+  return notifyStaff(buildStaffAlert({ businessName: clientConfig.businessName, outcome, link }), deps);
 }
 
-// Where staff read the conversation: Slack (there is no website).
+// Where staff read the conversation when there is no thread to link to: the Slack channel.
 export function staffAlertLink(): string {
   return slackLink();
 }

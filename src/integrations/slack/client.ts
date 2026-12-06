@@ -30,6 +30,9 @@ const UserInfoResponse = Base.extend({
     .loose(),
 });
 const AuthTestResponse = Base.extend({ team: z.string().optional(), user_id: z.string().optional() });
+const PermalinkResponse = Base.extend({ permalink: z.string() });
+// A permalink goes into WhatsApp and email alerts: only ever a link into the client's own Slack.
+const SLACK_LINK = /^https:\/\/[a-z0-9-]+(\.enterprise)?\.slack\.com\//i;
 
 export class SlackWebApi implements SlackApi {
   private readonly names = new Map<string, string>();
@@ -39,13 +42,18 @@ export class SlackWebApi implements SlackApi {
     private readonly baseUrl = "https://slack.com/api",
   ) {}
 
-  private async call<T extends z.ZodTypeAny>(method: string, body: Record<string, unknown>, schema: T): Promise<z.infer<T>> {
+  // Most methods take JSON; a few read methods (chat.getPermalink) accept only a form body.
+  private async call<T extends z.ZodTypeAny>(method: string, body: Record<string, unknown>, schema: T, encoding: "json" | "form" = "json"): Promise<z.infer<T>> {
     let res: Response;
+    const form = encoding === "form";
     try {
       res = await this.fetchImpl(`${this.baseUrl}/${method}`, {
         method: "POST",
-        headers: { Authorization: `Bearer ${this.token}`, "Content-Type": "application/json; charset=utf-8" },
-        body: JSON.stringify(body),
+        headers: {
+          Authorization: `Bearer ${this.token}`,
+          "Content-Type": form ? "application/x-www-form-urlencoded" : "application/json; charset=utf-8",
+        },
+        body: form ? new URLSearchParams(Object.entries(body).map(([k, v]) => [k, String(v)])).toString() : JSON.stringify(body),
         signal: AbortSignal.timeout(TIMEOUT_MS),
       });
     } catch (error) {
@@ -106,6 +114,13 @@ export class SlackWebApi implements SlackApi {
 
   async publishHome(userId: string, view: SlackView) {
     await this.call("views.publish", { user_id: userId, view }, Base);
+  }
+
+  // A link that opens one message (or one thread reply) in Slack, on desktop or phone.
+  async permalink(channel: string, ts: string) {
+    const r = await this.call("chat.getPermalink", { channel, message_ts: ts }, PermalinkResponse, "form");
+    if (!SLACK_LINK.test(r.permalink)) throw new PermanentSlackError("Slack chat.getPermalink returned a link outside slack.com", "bad_response");
+    return r.permalink;
   }
 
   async authTest() {

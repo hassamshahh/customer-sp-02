@@ -3,6 +3,13 @@
 Engine releases. Client repos record the release they run in `.engine-version` and upgrade by
 merging the next tag (see `UPGRADING.md`).
 
+## v1.1.1
+
+- Staff alerts (WhatsApp template and email) for a handoff now link straight to the conversation's
+  thread in the Slack inbox, not just the inbox channel: the thread is opened first, then the alert
+  is sent with its permalink (`chat.getPermalink`, no new scope). Failed-delivery alerts link to the
+  conversation's thread too. If Slack cannot give a link, the alert still goes out with the channel link.
+
 ## v1.1.0
 
 Tagged by Sam after review of `feature/v1.1` (the branch records `.engine-version` = v1.1.0).

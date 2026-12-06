@@ -157,7 +157,7 @@ async function sendAsHuman(
     } else {
       await note(deps, where, `:warning: Not sent to the customer: ${mrkdwnEscape(detail.slice(0, 300))}`);
     }
-    if (deps.notify !== null) await alertFailedDeliveries(db, deps.notify ?? {}, { conversationId: conversation.id });
+    if (deps.notify !== null) await alertFailedDeliveries(db, deps.notify ?? {}, { conversationId: conversation.id, slack: deps.inbox.slack });
   } else if (mine.result === "deferred") {
     await note(deps, where, `Queued, not sent yet (${mrkdwnEscape(mine.detail ?? "will retry")}). It is retried automatically.`);
   }

@@ -42,6 +42,11 @@ that change into the engine instead, and take the engine's version of the file.
 
 ## Release notes for upgraders
 
+### v1.1.1
+
+- No migrations, env vars, config fields or Slack scopes. Merge the tag, bump `.engine-version`,
+  redeploy Vercel and Trigger.dev.
+
 ### v1.1.0
 
 - **New env vars:** see `docs/REVIEW.md` → "Env vars and config fields" for the full list with defaults

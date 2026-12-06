@@ -112,6 +112,34 @@ describe("Slack inbox: handoff threads", () => {
     expect(slack.thread(INBOX, parent.ts).filter((p) => p.text.includes("second message"))).toHaveLength(before);
   });
 
+  it("the staff WhatsApp and email alerts link straight to the conversation's thread", async () => {
+    const templates: { bodyParams: string[] }[] = [];
+    const emails: { body: string }[] = [];
+    const { messageId } = await customer("I want a refund now");
+    await handleInboundMessage(db, messageId, {
+      pipeline: refund,
+      senders,
+      inbox,
+      notify: { sendEmail: async (m) => (emails.push(m), { ok: true }), sendTemplate: async (s) => void templates.push(s) },
+    });
+    const parent = slack.posts.find((p) => p.channel === INBOX && !p.threadTs)!;
+    const link = `https://demo.slack.com/archives/${INBOX}/p${parent.ts.replace(".", "")}`;
+    for (const t of templates) expect(t.bodyParams[2]).toBe(link);
+    for (const e of emails) expect(e.body).toContain(link);
+    expect(templates.length + emails.length).toBeGreaterThan(0);
+  });
+
+  it("if Slack cannot give a thread link, the alerts still go out with the channel link", async () => {
+    const templates: { bodyParams: string[] }[] = [];
+    slack.permalink = async () => {
+      throw new Error("ratelimited");
+    };
+    const { messageId } = await customer("I want a refund now");
+    const r = await handleInboundMessage(db, messageId, { pipeline: refund, senders, inbox, notify: { sendEmail: async () => ({ ok: true }), sendTemplate: async (s) => void templates.push(s) } });
+    expect(r.status === "processed" && r.staffAlert?.slack).toBe(1);
+    for (const t of templates) expect(t.bodyParams[2]).toMatch(/^https:\/\/slack\.com\/app_redirect\?channel=|^Slack$/);
+  });
+
   it("a Slack outage never blocks the reply or the audit", async () => {
     await db.query("insert into settings (key, value) values ('mode', '\"autopilot\"')");
     slack.failNext = new Error("slack down");
@@ -259,7 +287,7 @@ describe("Slack inbox: staff replies in the thread", () => {
   it("explains in the thread when WhatsApp's 24-hour window has closed, and alerts staff", async () => {
     const { parent } = await escalated();
     sendFails = new PermanentSendError("outside the 24-hour window", "outside_service_window");
-    const templates: unknown[] = [];
+    const templates: { bodyParams: string[] }[] = [];
     const r = await handleSlackEvent(db, await slackEvent("thread_message", reply(parent.ts, "Sorry for the wait")), {
       inbox,
       senders,
@@ -269,6 +297,8 @@ describe("Slack inbox: staff replies in the thread", () => {
     expect(slack.thread(INBOX, parent.ts).at(-1)!.text).toContain("more than 24 hours");
     // The failed-delivery path ran for the staff reply.
     expect(templates).toHaveLength(1);
+    // ...and that alert opens the conversation's own thread.
+    expect(templates[0]!.bodyParams[2]).toBe(`https://demo.slack.com/archives/${INBOX}/p${parent.ts.replace(".", "")}`);
     const { rows } = await db.query("select failure_alerted_at is not null as alerted from messages where author = 'human'");
     expect(rows[0].alerted).toBe(true);
   });

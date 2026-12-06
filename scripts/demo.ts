@@ -127,7 +127,8 @@ const json = (body: unknown, status = 200) => new Response(JSON.stringify(body),
 globalThis.fetch = (async (input: RequestInfo | URL, init: RequestInit = {}) => {
   const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const body: any = typeof init.body === "string" ? JSON.parse(init.body) : null;
+  const formBody = String((init.headers as Record<string, string> | undefined)?.["Content-Type"] ?? "").startsWith("application/x-www-form-urlencoded");
+  const body: any = typeof init.body !== "string" ? null : formBody ? Object.fromEntries(new URLSearchParams(init.body)) : JSON.parse(init.body);
 
   if (url.startsWith("https://graph.facebook.com/")) {
     if (url.includes("/message_templates") && (!init.method || init.method === "GET")) {
@@ -191,6 +192,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init: RequestInit = {}) => 
     slackCalls.push({ method, body });
     if (method === "users.info") return json({ ok: true, user: { profile: { display_name: body.user === "UALI" ? "Ali (support)" : String(body.user) } } });
     if (method === "auth.test") return json({ ok: true, team: "Demo Shop", user_id: "UBOT" });
+    if (method === "chat.getPermalink") return json({ ok: true, permalink: `https://demo-shop.slack.com/archives/${body.channel}/p${String(body.message_ts).replace(".", "")}` });
     return json({ ok: true });
   }
   if (url === "https://api.resend.com/emails") {
@@ -698,6 +700,11 @@ try {
   await drain();
   const parent = slackCalls.find((c) => c.method === "chat.postMessage" && c.body.channel === INBOX && !c.body.thread_ts);
   check("the handoff opens a thread in the inbox channel", Boolean(parent));
+  const threadUrl = `https://demo-shop.slack.com/archives/${INBOX}/p${String(parent?.ts).replace(".", "")}`;
+  check(
+    "the staff WhatsApp alert links straight to that thread",
+    sent.some((s) => s.kind === "whatsapp_template" && s.summary.includes("maton_team_alert") && s.summary.includes(threadUrl)),
+  );
   const inThread = () => slackCalls.filter((c) => c.method === "chat.postMessage" && c.body.thread_ts === parent?.ts);
   check("the thread starts with the conversation so far", JSON.stringify(inThread()[0]?.body ?? {}).includes("I want a refund for my lawn suit"));
   const convo = (await db.query<{ id: string; decision: string }>(
