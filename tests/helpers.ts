@@ -10,7 +10,7 @@ export function testPool(): pg.Pool {
 export async function reset(db: pg.Pool): Promise<void> {
   await db.query(
     "truncate decisions, messages, conversations, articles, settings, contacts, store_orders, abandoned_carts," +
-      " job_runs, owner_alerts, login_failures restart identity cascade",
+      " job_runs, owner_alerts, slack_events, slack_posts, staff_actions, crm_syncs, appointments, appointment_actions restart identity cascade",
   );
 }
 

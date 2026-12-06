@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { deliveryDecision, orderLookupGate, postAnswerGate, preAnswerGate, shouldSuggest } from "./policy";
+import { deliveryDecision, postAnswerGate, shouldSuggest } from "./policy";
+import { orderLookupGate, preAnswerGate } from "../verticals/ecommerce/policy.ts";
 import type { Classification, RiskFlag } from "./types";
 
 const base: Classification = {

@@ -13,12 +13,13 @@
     "test:watch": "vitest --config vitest.local.config.mts",
     "evals": "tsx evals/run.ts",
     "evals:check": "tsx evals/check.ts",
+    "check:boundary": "tsx scripts/check-boundary.ts",
     "db:migrate": "tsx scripts/migrate.ts",
     "setup": "tsx scripts/setup.ts",
     "kb:import": "tsx scripts/kb-import.ts",
     "test-chat": "tsx scripts/test-chat.ts",
     "demo": "tsx scripts/demo.ts",
-    "set-password": "tsx scripts/set-password.ts"
+    "contacts:import": "tsx scripts/contacts-import.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.127.0",

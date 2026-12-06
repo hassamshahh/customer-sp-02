@@ -51,6 +51,7 @@ const JOB_LABEL: Record<string, string> = {
   "weekly-report": "Weekly report",
   sweep: "The self-healing sweep",
   "owner-alerts": "Owner alerts",
+  "crm-sync": "CRM sync",
 };
 
 export function decideAlerts(c: Conditions, businessName: string, now: Date = new Date()): PendingAlert[] {
@@ -122,7 +123,7 @@ export function decideAlerts(c: Conditions, businessName: string, now: Date = ne
 
 export async function loadConditions(db: pg.Pool): Promise<Conditions> {
   const window = `${ALERT_THRESHOLDS.windowHours} hours`;
-  const [pipeline, delivery, unalerted, jobs, tokens] = await Promise.all([
+  const [pipeline, delivery, unalerted, jobs, tokens, crm] = await Promise.all([
     db.query<{ n: string }>(
       // A message the sweep found too late also means processing failed (the job never ran it).
       "select count(*)::text as n from decisions where escalation_reason in ('system_error', 'missed_message')" +
@@ -149,12 +150,17 @@ export async function loadConditions(db: pg.Pool): Promise<Conditions> {
         " (select sum(coalesce(input_tokens,0) + coalesce(output_tokens,0)) / 7.0 from decisions" +
         "   where created_at >= date_trunc('day', now()) - interval '7 days' and created_at < date_trunc('day', now()))::text as avg",
     ),
+    // A CRM sync that failed permanently (wrong token, missing scope or property) in the window.
+    db.query<{ error: string }>(
+      "select error from crm_syncs where status = 'failed' and updated_at > now() - $1::interval order by updated_at desc limit 1",
+      [window],
+    ),
   ]);
   return {
     pipelineFailures: Number(pipeline.rows[0]?.n ?? 0),
     deliveryFailures: Number(delivery.rows[0]?.n ?? 0),
     staffAlertFailures: Number(unalerted.rows[0]?.n ?? 0),
-    jobProblems: jobs.rows.map((r) => ({ job: r.name, error: r.last_error })),
+    jobProblems: [...jobs.rows.map((r) => ({ job: r.name, error: r.last_error })), ...crm.rows.map((r) => ({ job: "crm-sync", error: r.error }))],
     tokensToday: Number(tokens.rows[0]?.today ?? 0),
     tokensDailyAverage: Number(tokens.rows[0]?.avg ?? 0),
   };
@@ -244,7 +250,7 @@ export async function runOwnerAlerts(
         errors.push(`whatsapp ${to}: ${(error as Error).message}`);
       }
     }
-    // The team's Slack channel gets every owner alert, alongside whoever else is told.
+    // The Slack admin channel gets every owner alert, alongside whoever else is told.
     if (postSlack) {
       const r = await postSlack(`${alert.subject}
 
@@ -253,7 +259,7 @@ ${alert.detail}`);
       else errors.push(`slack: ${r.error}`);
     }
     if (!emails.length && !phones.length && !postSlack) {
-      errors.push("nobody to alert: no Slack webhook, no staff WhatsApp number (or staff email with email sending) in client/config.ts, and no OPERATOR_ALERT_* set");
+      errors.push("nobody to alert: Slack is not set up, no staff WhatsApp number (or staff email with email sending) in client/config.ts, and no OPERATOR_ALERT_* set");
     }
 
     // Sent if anyone got it; the errors of a channel that failed are kept either way.

@@ -1,7 +1,7 @@
 // Invariant 6: every decision is recorded (intent, decision, citations, escalation reason).
 // Human approvals are recorded separately when someone acts on the inbox item.
 import type { Outcome } from "./pipeline";
-import { RISK_FLAGS, type RiskFlag } from "./types";
+import { ALL_RISK_FLAGS, type RiskFlag } from "./types";
 
 export type DecisionRecord = {
   workspace_id: string;
@@ -43,7 +43,7 @@ export function toDecisionRecord(workspaceId: string, messageId: string, outcome
     decision: outcome.decision,
     language: outcome.classification?.language ?? null,
     intent: outcome.classification?.intent ?? null,
-    risk_flags: RISK_FLAGS.filter((f) => flags.has(f)),
+    risk_flags: ALL_RISK_FLAGS.filter((f) => flags.has(f)),
     model: [...new Set(outcome.usage.map((u) => u.model))].join(",") || null,
     input_tokens: usage.input,
     output_tokens: usage.output,

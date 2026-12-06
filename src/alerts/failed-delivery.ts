@@ -8,7 +8,7 @@ import { alertRecord, notifyStaff, reachedStaff, staffAlertLink, type NotifyDeps
 // time (dispatch), reported failed later by WhatsApp (status webhook), given up on, or interrupted
 // mid-send (sweep). The conversation is already marked needs_human by whoever failed it.
 //
-// Only replies to a customer are alerted: an outbound message with a customer message before it in
+// Only replies to a customer are alerted (by the AI, or by staff from Slack): an outbound message with a customer message before it in
 // the same conversation. A business-started template (COD confirmation, cart reminder) failing is
 // reported by its own module instead.
 
@@ -31,7 +31,7 @@ export async function alertFailedDeliveries(
     "update messages m set failure_alerted_at = now()" +
       " where m.id in (" +
       "   select o.id from messages o" +
-      "   where o.direction = 'outbound' and o.author = 'ai' and o.delivery_status = 'failed'" +
+      "   where o.direction = 'outbound' and o.author in ('ai', 'human') and o.delivery_status = 'failed'" +
       "     and o.failure_alerted_at is null" +
       `     and o.created_at > now() - interval '${FAILED_DELIVERY_ALERT.lookbackHours} hours'` +
       "     and ($1::uuid is null or o.conversation_id = $1)" +

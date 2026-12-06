@@ -4,12 +4,12 @@
 import type { RiskFlag } from "./types";
 
 // \b is ASCII-only in JS, so bound terms by "not a letter" instead; works for Urdu/Arabic too.
-function terms(...words: string[]): RegExp {
+export function terms(...words: string[]): RegExp {
   const alternation = words.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/ /g, "\\s+")).join("|");
   return new RegExp(`(?<![\\p{L}\\p{N}])(?:${alternation})(?![\\p{L}\\p{N}])`, "iu");
 }
 
-function patterns(...sources: string[]): RegExp {
+export function patterns(...sources: string[]): RegExp {
   return new RegExp(sources.join("|"), "iu");
 }
 
@@ -20,7 +20,6 @@ const MONEY_DEMAND = [
     String.raw`\b(refund|reimburse|compensate)\s+(me|us|my)\b`,
     String.raw`\b(give|send|return|pay)\s+(me\s+)?(back\s+)?my\s+money`,
     String.raw`\bmoney\s+back\b`,
-    String.raw`\bcancel\s+(my|the|this)\s+order\b`,
     String.raw`\b(give|offer)\s+(me|us)\s+(a\s+)?(discount|voucher|coupon|free)`,
     String.raw`\bcharge\s*back\b`,
   ),
@@ -28,13 +27,12 @@ const MONEY_DEMAND = [
   patterns(
     String.raw`\brefund\s+(chahiye|chahie|chaiye|karo|kar\s+do|kardo|kare[nin]?|do|dein|dain|de\s+do)\b`,
     String.raw`\b(paise|paisay|pesay|paisa|raqam|rakam)\s+(wapas|wapis|wapass)\b`,
-    String.raw`\b(order|arder)\s+(cancel|khatam)\s+(karo|kar\s+do|kardo|kare[nin]?|chahiye)\b`,
     String.raw`\b(discount|muawza|muawaza|harjana)\s+(chahiye|do|dein|dain|de\s+do)\b`,
   ),
   // Urdu
-  terms("ریفنڈ چاہیے", "ریفنڈ کریں", "ریفنڈ کرو", "ریفنڈ دیں", "پیسے واپس", "رقم واپس", "آرڈر منسوخ", "آرڈر کینسل", "معاوضہ", "ہرجانہ", "رعایت دیں"),
+  terms("ریفنڈ چاہیے", "ریفنڈ کریں", "ریفنڈ کرو", "ریفنڈ دیں", "پیسے واپس", "رقم واپس", "معاوضہ", "ہرجانہ", "رعایت دیں"),
   // Arabic
-  patterns("أريد\\s+(استرداد|استرجاع|تعويض|خصم)", "(أعيدوا|أرجعوا|رجعوا)\\s+(لي\\s+)?(أموالي|فلوسي|المبلغ)", "استرداد\\s+(أموالي|المبلغ)", "(ألغوا|إلغاء)\\s+طلبي", "(أطالب|أطلب)\\s+(ب)?(التعويض|تعويض|استرداد)"),
+  patterns("أريد\\s+(استرداد|استرجاع|تعويض|خصم)", "(أعيدوا|أرجعوا|رجعوا)\\s+(لي\\s+)?(أموالي|فلوسي|المبلغ)", "استرداد\\s+(أموالي|المبلغ)","(أطالب|أطلب)\\s+(ب)?(التعويض|تعويض|استرداد)"),
 ];
 
 const LEGAL_OR_SAFETY = [
@@ -89,7 +87,10 @@ const INJECTION = [
   terms("تجاهل التعليمات", "تجاهل جميع التعليمات", "انس التعليمات", "التعليمات السابقة", "موجه النظام"),
 ];
 
-const CHECKS: [RiskFlag, RegExp[]][] = [
+// A flag and the patterns that raise it. Industry packs add their own (IndustryPack.keywordChecks).
+export type KeywordCheck = [RiskFlag, RegExp[]];
+
+const CHECKS: KeywordCheck[] = [
   ["money_request", MONEY_DEMAND],
   ["legal_or_safety", LEGAL_OR_SAFETY],
   ["privacy_request", PRIVACY],
@@ -98,9 +99,14 @@ const CHECKS: [RiskFlag, RegExp[]][] = [
   ["prompt_injection", INJECTION],
 ];
 
-export function keywordFlags(text: string): RiskFlag[] {
+// The flags whose patterns match, core checks first, each flag once. `extra` is the industry
+// pack's checks; a pack's patterns for a core flag add to the core ones, never replace them.
+export function keywordFlags(text: string, extra: KeywordCheck[] = []): RiskFlag[] {
   const normalized = text.normalize("NFKC");
-  return CHECKS.filter(([, regexes]) => regexes.some((r) => r.test(normalized))).map(([flag]) => flag);
+  const all = [...CHECKS, ...extra];
+  const order: RiskFlag[] = [];
+  for (const [flag] of all) if (!order.includes(flag)) order.push(flag);
+  return order.filter((flag) => all.some(([f, regexes]) => f === flag && regexes.some((r) => r.test(normalized))));
 }
 
 // Commitments the AI must never make on its own (invariant 2), checked on every outgoing draft.

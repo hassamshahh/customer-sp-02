@@ -6,8 +6,6 @@ import { buildHandoffSummary, type HandoffSummary } from "./escalation";
 import { validateCitations } from "./grounding";
 import {
   deliveryDecision,
-  needsOrderFacts,
-  orderLookupGate,
   postAnswerGate,
   preAnswerGate,
   shouldSuggest,
@@ -17,16 +15,20 @@ import {
 import { containsMoneyCommitment, keywordFlags } from "./risk-keywords";
 import type { NextOpening } from "./business-hours";
 import { greetingReply, holdingReply } from "./templates";
+import { DEFAULT_PACK, type IndustryPack } from "../verticals/index.ts";
 import type {
   AnswerDraft,
   Answerer,
   ApprovedArticle,
+  AppointmentFacts,
+  AppointmentProvider,
   Classification,
   Classifier,
   Confidence,
   ModelUsage,
   OrderFacts,
   OrderLookup,
+  ReplyButton,
   RiskFlag,
   TranscriptMessage,
   ValidatedCitation,
@@ -42,11 +44,21 @@ export type PipelineInput = {
   // Set when the message arrives outside the workspace's business hours: the holding reply then
   // says when the team is back. Worked out by the caller, so this module never reads the clock.
   afterHours?: NextOpening | null;
+  // The time the message is handled (appointment slots are offered from it). Defaults to now.
+  now?: Date;
 };
 
 // `orders` is absent when the workspace has not connected a commerce provider, which makes every
-// question about a specific order a human's job.
-export type PipelineDeps = { classifier: Classifier; answerer: Answerer; orders?: OrderLookup | null };
+// question about a specific order a human's job. `pack` is the industry pack (default: e-commerce,
+// the v1.0 behaviour); the classifier and answerer must be built for the same pack.
+// `appointments` is the clinic's calendar, absent elsewhere.
+export type PipelineDeps = {
+  classifier: Classifier;
+  answerer: Answerer;
+  orders?: OrderLookup | null;
+  appointments?: AppointmentProvider | null;
+  pack?: IndustryPack;
+};
 
 export type Suggestion = { text: string; citations: ValidatedCitation[]; warnings: string[] };
 
@@ -63,6 +75,8 @@ export type Outcome =
       reply: string;
       citations: ValidatedCitation[];
       confidence: Confidence | "template";
+      // Reply buttons sent with a fixed reply (clinic: appointment times). Never on a model reply.
+      buttons?: ReplyButton[];
     })
   | (Common & {
       decision: "escalate";
@@ -118,8 +132,9 @@ async function suggest(
 
 export async function decide(input: PipelineInput, deps: PipelineDeps): Promise<Outcome> {
   const usage: ModelUsage[] = [];
+  const pack = deps.pack ?? DEFAULT_PACK;
   const latest = lastCustomerMessage(input.transcript);
-  const hits = keywordFlags(latest);
+  const hits = keywordFlags(latest, pack.keywordChecks);
   let classification: Classification | null = null;
 
   const escalate = async (
@@ -152,20 +167,26 @@ export async function decide(input: PipelineInput, deps: PipelineDeps): Promise<
         relatedArticles: input.articles.filter((a) => cited.has(a.id)),
       }),
       suggestion,
-      holdingText: input.mode === "autopilot" ? holdingReply(classification?.language ?? "other", input.afterHours ?? null) : null,
+      // A pack's fixed message (clinic: the emergency number) goes out in both modes.
+      holdingText:
+        pack.holdingText?.(reason, classification?.language ?? "other", latest) ??
+        (input.mode === "autopilot" ? holdingReply(classification?.language ?? "other", input.afterHours ?? null) : null),
       error: options.error ?? null,
     };
   };
 
   try {
     const classified = await deps.classifier.classify({ transcript: input.transcript });
-    classification = classified.classification;
+    classification = pack.minimise ? pack.minimise(classified.classification, hits) : classified.classification;
     usage.push(classified.usage);
 
-    const gate = preAnswerGate(classification, hits, {
-      articleCount: input.articles.length,
-      orderLookupConnected: Boolean(deps.orders),
-    });
+    const liveDeps = { orders: deps.orders ?? null, appointments: deps.appointments ?? null };
+    const gate = preAnswerGate(
+      classification,
+      hits,
+      { articleCount: input.articles.length, liveDataConnected: pack.liveDataConnected(liveDeps) },
+      pack,
+    );
     if (gate.escalate) return await escalate(gate.reason, null);
 
     if (classification.intent === "greeting_or_thanks") {
@@ -181,20 +202,29 @@ export async function decide(input: PipelineInput, deps: PipelineDeps): Promise<
       };
     }
 
-    // Invariant 3: order facts are read live, now, or the message goes to a human. Invariant 4:
-    // only a sender we can tie to the order gets to hear anything about it.
-    let order: OrderFacts | null = null;
-    if (deps.orders && needsOrderFacts(classification) && classification.orderReference) {
-      const result = await deps.orders.lookup({
-        reference: classification.orderReference,
-        senderHandle: input.senderHandle ?? null,
-      });
-      const orderGate = orderLookupGate(result);
-      if (orderGate.escalate) {
-        return await escalate(orderGate.reason, result.outcome === "unavailable" ? result.detail : null);
-      }
-      order = result.outcome === "verified" ? result.order : null;
+    // Invariant 3: live facts are read now, or the message goes to a human. Invariant 4: only a
+    // sender tied to them gets to hear anything about them. The pack decides what is needed.
+    const live = await pack.liveLookup(classification, {
+      ...liveDeps,
+      senderHandle: input.senderHandle ?? null,
+      now: input.now ?? new Date(),
+    });
+    if (live.kind === "escalate") return await escalate(live.reason, live.detail);
+    if (live.kind === "fixed") {
+      return {
+        mode: input.mode,
+        classification,
+        keywordFlags: hits,
+        usage,
+        decision: deliveryDecision(input.mode, "template"),
+        reply: live.reply,
+        citations: [],
+        confidence: "template",
+        buttons: live.buttons,
+      };
     }
+    const order: OrderFacts | null = live.kind === "order" ? live.order : null;
+    const appointments: AppointmentFacts[] | null = live.kind === "appointments" ? live.appointments : null;
 
     const answered = await deps.answerer.answer({
       transcript: input.transcript,
@@ -202,6 +232,7 @@ export async function decide(input: PipelineInput, deps: PipelineDeps): Promise<
       articles: input.articles,
       purpose: { kind: "reply" },
       order,
+      appointments,
     });
     usage.push(answered.usage);
     const draft: AnswerDraft = answered.draft;
@@ -212,7 +243,7 @@ export async function decide(input: PipelineInput, deps: PipelineDeps): Promise<
       confidence: draft.confidence,
       citationCheck,
       moneyCommitment: containsMoneyCommitment(draft.reply),
-      hasLiveOrderFacts: order !== null,
+      hasLiveOrderFacts: order !== null || appointments !== null,
     });
     if (post.escalate) {
       return await escalate(post.reason, citationCheck.ok ? null : citationCheck.detail, { existingDraft: draft });
@@ -230,7 +261,11 @@ export async function decide(input: PipelineInput, deps: PipelineDeps): Promise<
       confidence: draft.confidence,
     };
   } catch (error) {
-    // Any failure means a human answers. Never fall back to a guess (invariant 1).
-    return escalate("system_error", null, { error: error instanceof Error ? error.message : String(error) });
+    // Any failure means a human answers. Never fall back to a guess (invariant 1). An urgent keyword
+    // hit (clinic: an emergency) still gets its own reason and fixed message.
+    const message = error instanceof Error ? error.message : String(error);
+    const urgent = pack.urgentFlags?.find((f) => hits.includes(f));
+    if (urgent) return escalate(urgent, null, { error: message });
+    return escalate("system_error", null, { error: message });
   }
 }

@@ -3,10 +3,28 @@
 One deployment serves one business, on that business's own accounts. Do these steps in order.
 Allow about two hours, plus up to a day for Meta to review the WhatsApp templates.
 
-## 1. Copy the repo
+## 1. Create the client's repo (in the client's own GitHub)
 
-Make a new private repository from this one, named after the client. Nothing is shared between
-clients: each copy has its own database, accounts and secrets.
+The engine (this repo) is private and owned by Sam. Each client gets their **own** repository, in
+**their own** GitHub account or organisation, made from a tagged engine release. The client owns it,
+and all of their accounts and data. Nothing is shared between clients.
+
+1. The client creates a GitHub organisation (or uses theirs) and invites Sam as a member/collaborator.
+2. Sam creates an empty **private** repo there, e.g. `theirshop-support`, and fills it from a release:
+
+   ```bash
+   git clone --branch v1.1.0 git@github.com:<engine-owner>/customer-sp-02.git theirshop-support
+   cd theirshop-support
+   git checkout -b main
+   git remote rename origin upstream                      # the engine, for upgrades
+   git remote add origin git@github.com:<client-org>/theirshop-support.git
+   cat .engine-version                                     # must say the tag you cloned, e.g. v1.1.0
+   git push -u origin main
+   ```
+
+3. From now on, only `client/`, `.env*`, `.engine-version` and `README.md` change in this repo.
+   `npm run check:boundary` (also run in CI) fails if anything else differs from the engine release.
+   Fixes go into the engine, get released, and are merged in (see `UPGRADING.md`).
 
 ## 2. Fill in `client/config.ts`
 
@@ -16,9 +34,36 @@ clients: each copy has its own database, accounts and secrets.
 | `languages` | The languages customers write in (`en`, `ur`, `roman_ur`, `ar`). |
 | `timezone` | IANA name, e.g. `Asia/Karachi`. The weekly report goes out Monday 09:00 here. |
 | `phoneCountryCode` | Digits only, e.g. `92`. Turns local store numbers (`0300 …`) into WhatsApp numbers. |
-| `staff` | Who gets handoff alerts: a name, and a WhatsApp number and/or an email address. With a Slack channel (below) this can be just names and emails. |
+| `staff` | Who else gets handoff alerts: a name, and a WhatsApp number and/or an email address. Slack always gets them, so this can be just names and emails. |
 | `handoff` | `alert` (staff reply from anywhere) or `coexistence` (staff reply in the WhatsApp Business app, and their reply pauses the bot on that chat for 3 hours). |
-| `modules` | The features this client has: `orders`, `email`, `cod`, `broadcasts`, `carts`, `welcome_menu`, `weekly_report`. The client switches each one on or off on the settings page. |
+| `modules` | The features this client has: `orders`, `email`, `cod`, `broadcasts`, `carts`, `welcome_menu`, `weekly_report`, `slack_inbox`. The client switches each one on or off in the Slack app's Home tab. |
+| `slackAdminChannelId` | **Required.** The id (`C…`) of the private admin channel: policy drafts to approve, owner alerts, failed deliveries, the weekly report. |
+| `slackAdmins` | **Required, at least one.** Slack member ids (`U…`, profile → ⋮ → Copy member ID) of who may change settings, approve policies and send broadcasts. Everyone in the channels can handle conversations. |
+| `slackInbox` | With `slack_inbox`: `{ channelId: "C…", mirrorAll: false }` for the handoff threads (and `feedChannelId` with `mirrorAll: true`). |
+
+### Clinics (`industry: "clinic"`)
+
+| Field | What to put |
+| --- | --- |
+| `industry` | `"clinic"`. Modules allowed: `email`, `broadcasts`, `welcome_menu`, `weekly_report`, `slack_inbox`, `crm_sync`, `appointment_reminders` (no orders, COD or carts). |
+| `clinic.emergencyNumber` | The number patients are told to call in an emergency (e.g. `1122`, or the clinic's emergency line). Sent in a fixed message, in shadow mode too. |
+| `clinic.doctors` | Per doctor: an `id` (slug, e.g. `dr-sana`), the `name` patients see, the weekdays (`0` = Sunday) and `open`/`close` (HH:MM, local time), and the `calendarId` of their Google calendar. |
+| `clinic.sharedCalendarId` | Instead of one calendar per doctor: one calendar for the clinic (events name the doctor). |
+| `clinic.slotMinutes`, `bufferMinutes`, `minNoticeMinutes`, `bookingDays`, `offerHours` | Defaults 20, 0, 120, 14, 24: slot length, gap between slots, earliest bookable time, how far ahead, how long an offer of times stays valid. |
+
+Calendar setup (in the clinic's own Google account):
+
+1. Google Cloud console → a project → enable the **Google Calendar API**.
+2. IAM → Service accounts → create one (no roles needed) → Keys → Add key → JSON. Put `client_email`
+   in `GOOGLE_SERVICE_ACCOUNT_EMAIL` and `private_key` in `GOOGLE_SERVICE_ACCOUNT_KEY`.
+3. In Google Calendar, share each doctor's calendar (or the shared one) with that email:
+   **Make changes to events**. Copy each calendar's id (Settings → Integrate calendar).
+4. `npm run setup` reads every calendar and fails on one it cannot reach.
+
+Reception keeps using the calendar as before: anything they add there is busy for the assistant. Only
+appointments the assistant booked or moved get reminders (with `appointment_reminders`, two WhatsApp
+templates that setup submits). Medical questions and emergencies always go to staff; tell the clinic
+someone must watch the Slack inbox during opening hours (emergency handoffs are posted with `@here`).
 
 ## 3. Create the client's accounts
 
@@ -48,11 +93,43 @@ Create each on the client's own account (or one you transfer to them at handover
   temporary token on the API Setup page expires within a day.
 
   Also copy the app secret (App settings → Basic) and choose a verify token (any random string).
-- **Slack** (recommended for the team): in the client's Slack workspace, create an app at
-  api.slack.com/apps → **Incoming Webhooks** → on → **Add New Webhook to Workspace** → pick the
-  team's channel (e.g. `#support-handoffs`). Copy the URL into `SLACK_WEBHOOK_URL`. Every handoff
-  is posted there with the reason, the AI summary and a link; owner alerts too. The customer's own
-  message is never posted.
+- **Slack app (required).** There is no website: the client runs everything from Slack (settings,
+  policies, broadcasts, alerts, and with `slack_inbox` the conversations themselves). In the client's
+  Slack workspace:
+  1. Create **private**, staff-only channels: `#support-admin` (admins: policy approvals, owner alerts,
+     failed deliveries, the weekly report) and, with `slack_inbox`, `#support-inbox` (handoffs) and
+     optionally `#support-feed` (every conversation). **Customer messages are shown in the inbox and
+     feed channels**, so keep them private. A **clinic** must first confirm that patient messages in
+     Slack are acceptable for them (their privacy obligations); if not, don't enable `slack_inbox`.
+  2. api.slack.com/apps → **Create New App** → From scratch → the client's workspace.
+  3. **OAuth & Permissions** → Bot Token Scopes: `chat:write`, `channels:history`, `groups:history`,
+     `users:read`, `commands`. **Install to Workspace**, then copy the **Bot User OAuth Token**
+     (`xoxb-…`) into `SLACK_BOT_TOKEN`.
+  4. **Basic Information** → App Credentials → **Signing Secret** into `SLACK_SIGNING_SECRET`.
+  5. **App Home** → turn on the **Home Tab**.
+  6. **Event Subscriptions** → on → Request URL `<SITE_URL>/webhooks/slack/events` (it must show
+     "Verified"; deploy first) → Subscribe to bot events: `app_home_opened`, `message.channels`,
+     `message.groups`.
+  7. **Interactivity & Shortcuts** → on → Request URL `<SITE_URL>/webhooks/slack/interactions`.
+  8. **Slash Commands** → Create New Command → `/support`, Request URL
+     `<SITE_URL>/webhooks/slack/commands`, usage hint `status | activity | order <number> | policies | import <url> | broadcast`.
+  9. In each channel: `/invite @YourApp`. Copy each channel id (channel name → About → bottom) into
+     `client/config.ts` (`slackAdminChannelId`, and `slackInbox`), and the admins' member ids into
+     `slackAdmins`.
+
+  How the client uses it:
+  - **Home tab**: mode (shadow/autopilot), business hours, modules on/off, COD and cart settings,
+    New broadcast, and the status of WhatsApp, email, the store and the background jobs. Only admins
+    see the Change buttons; anyone else who tries is told "only admins can do this" (and it is audited).
+  - **Admin channel**: each imported policy draft arrives with **Approve / Edit / Reject**. Nothing is
+    answered from a policy until it is approved; editing puts it back to draft.
+  - **`/support`**: `status` (today's numbers), `activity` (latest decisions), `order <number>`,
+    `policies`, `import <url>`, `broadcast`. Answers are visible only to the person who asked.
+  - **Inbox** (`slack_inbox`): each handed-off conversation gets one thread with the reason, the AI
+    summary, the recent transcript and buttons **Take over** (pauses the assistant until Resolve),
+    **Send suggestion** (review the AI's draft, then send it as yourself) and **Resolve**. Anything
+    typed in the thread is sent to the customer as a staff reply; start a message with `//` for a note
+    to colleagues that is not sent. If WhatsApp's 24-hour window has closed, the thread says so.
 - **Email alerts** (staff and owner alerts by email, and the weekly report): a Resend account with
   the client's domain verified (Resend → Domains → add the DNS records it shows), then an API key.
   Set `RESEND_API_KEY` and `EMAIL_FROM_ADDRESS` (e.g. `support@theirshop.com`, on that domain).
@@ -61,11 +138,22 @@ Create each on the client's own account (or one you transfer to them at handover
   owns, and Resend (or Postmark) for sending, with that domain verified.
 - **Store**: for Shopify, a custom app with **read_orders** only (no write scopes). For
   WooCommerce (COD only), a REST key with **Read** permission.
+- **HubSpot** (module `crm_sync`): in the client's HubSpot, Settings → Integrations → **Private apps**
+  → create one with scopes `crm.objects.contacts.read` and `crm.objects.contacts.write`; copy its
+  token into `HUBSPOT_ACCESS_TOKEN`. For tags, create a contact property of type *multiple
+  checkboxes* (internal name `support_tags`, or set `crm.tagProperty`) with the tag values, and list
+  the rules in `client/config.ts`, e.g.
+  `crm: { tags: [{ tag: "escalated", decision: "escalate" }, { tag: "new_customer", newContact: true }] }`.
+  Each audited decision becomes a note on the contact (found by phone or email, never duplicated):
+  channel, topic, outcome, reason, AI summary and the Slack thread link. The conversation text is
+  **not** sent unless `crm.sendTranscript: true`. Syncing runs in its own background task, so HubSpot
+  being slow or down never delays a reply; a refused token or missing scope raises an owner alert, and
+  the Home tab shows the last sync and the last error.
 
 ## 4. Fill in `.env`
 
-Copy `.env.example` to `.env` and fill it in. Handoff alerts go to the Slack channel, the staff
-WhatsApp numbers and the staff emails, whichever are set up; setup fails if they could reach nobody.
+Copy `.env.example` to `.env` and fill it in. Handoff alerts always go to Slack (the inbox thread, or
+the admin channel), and also to the staff WhatsApp numbers and staff emails that are set up.
 Owner alerts (the system itself is broken: AI key
 missing, replies failing, a job stopped) go to the staff in `client/config.ts` by default. If you
 maintain the deployment for the client and want them yourself instead, set `OPERATOR_ALERT_WHATSAPP`
@@ -73,7 +161,6 @@ and/or `OPERATOR_ALERT_EMAIL`. Setup fails if owner alerts could reach nobody. T
 
 ```bash
 npm install
-npm run -s set-password -- "a password for the client"   # paste the output into ADMIN_PASSWORD_HASH
 npm run setup -- --check
 ```
 
@@ -129,6 +216,7 @@ Use the addresses `npm run setup` printed:
 - **Meta**: under the app's WhatsApp → Configuration, set the callback URL to
   `<SITE_URL>/webhooks/whatsapp`, enter the verify token, and subscribe to `messages`. With
   `handoff: coexistence`, also subscribe to `smb_message_echoes`.
+- **Slack**: the events, interactivity and `/support` command URLs (step 3, Slack app).
 - **Postmark**: set the inbound webhook to `<SITE_URL>/webhooks/email/<POSTMARK_INBOUND_WEBHOOK_TOKEN>`.
   The token is part of the URL because Postmark does not sign inbound webhooks.
 - **Uptime monitor** (UptimeRobot, Better Stack or similar): poll `<SITE_URL>/health` every 5
@@ -143,9 +231,13 @@ npm run kb:import url https://the-client-shop.example
 npm run kb:import pdf ./returns-policy.pdf
 ```
 
-This creates **draft** articles. The client reads and approves each one on the settings page
-(Policies). The AI only ever answers from approved articles; with none approved, every question goes
-to a person.
+This creates **draft** articles and posts each one to the Slack admin channel, where an admin reads it
+and presses **Approve** (or **Edit** / **Reject**). Admins can also start an import from Slack with
+`/support import <url>`. The AI only ever answers from approved articles; with none approved, every
+question goes to a person.
+
+Broadcast contacts (people who agreed to receive messages) are imported from a file:
+`npm run contacts:import ./customers.csv` (one per line: `phone,name`). Anyone who sent STOP is skipped.
 
 ## 9. Try it in shadow mode
 
@@ -157,7 +249,7 @@ npm run test-chat     # talk to the pipeline in the terminal
 ```
 
 Then send a WhatsApp message and an email to the client's real number and address. Check that the
-staff alert arrives, and that the conversation appears on the Activity page.
+staff alert arrives in Slack, and that `/support activity` shows the decision.
 
 To try WhatsApp before the client's number is ready, use Meta's free test number (the app's
 WhatsApp → API Setup): put its phone number ID and *its* WhatsApp Business Account ID in `.env`,
@@ -166,21 +258,22 @@ that list. Switch back to the client's IDs, and delete any made-up test policies
 
 ## 10. Switch on modules and hand over
 
-Show the client the settings page:
+Show the client's admins the Slack app:
 
-- **Settings**: mode (shadow, autopilot), business hours, and which features are on. Switching
-  COD or cart reminders on only acts on orders and checkouts from that moment.
-- **Orders**: COD timing and the payment-method names their store uses, cart reminder template,
-  and the recent orders and carts with their status. A customer's "Cancel order" always comes to
-  staff; nothing is ever cancelled automatically.
-- **Broadcasts**: the opted-in audience, contact import, and sending an approved marketing template.
-- **Activity**: what the assistant decided recently.
+- **Home tab**: mode (shadow, autopilot), business hours, and which features are on. Switching
+  COD or cart reminders on only acts on orders and checkouts from that moment. COD timing and the
+  payment-method names their store uses; the cart reminder template. A customer's "Cancel order"
+  always comes to staff; nothing is ever cancelled automatically.
+- **New broadcast** (Home tab or `/support broadcast`): an approved marketing template to the
+  opted-in contacts, with the recipient count and a second confirm before anything is sent.
+- **`/support status`**, **`/support activity`**, **`/support order <number>`**: today's numbers,
+  what the assistant decided recently, and a synced order with its COD status.
 
 Switch to **autopilot** only once the drafts in shadow mode look right.
 
 ## What tells you something is wrong
 
-- **Owner alerts** (to the Slack channel, plus `OPERATOR_ALERT_WHATSAPP` / `OPERATOR_ALERT_EMAIL` if
+- **Owner alerts** (to the Slack admin channel, plus `OPERATOR_ALERT_WHATSAPP` / `OPERATOR_ALERT_EMAIL` if
   set, otherwise the client's staff): repeated AI
   failures, replies that could not be delivered, staff alerts that reached nobody, a scheduled job
   reporting a problem (refused Shopify token, template not approved), or unusually high AI usage.
@@ -192,11 +285,33 @@ Switch to **autopilot** only once the drafts in shadow mode look right.
   once per half hour for that chat.
 - **The uptime monitor**: the site or database is down, background jobs have stopped, or customer
   messages are failing to be handled (`processing: failing` in the `/health` response).
-- **The settings page sign-in** locks an address out for 15 minutes after 10 wrong passwords.
-- **The Orders page**: the last COD and cart sync, and any problem they hit.
+- **The Slack Home tab and `/support status`**: the store status and any problem the COD or cart
+  sync hit, and whether background jobs and replies are healthy.
 
-## Moving the deployment to the client
+## Handover
 
-Each service is on the client's account, so handing over means transferring ownership in each
-dashboard and giving the client the settings page password. Then rotate the WhatsApp access token
-and the session secret, update the values in Vercel and Trigger.dev, and redeploy.
+**The client creates every account** (GitHub, Vercel, Trigger.dev, Supabase/Neon, Anthropic, Meta,
+Slack, Resend, HubSpot) in their own name and with their own billing, and **invites Sam**. Sam never
+creates accounts for the client and transfers them later.
+
+At handover, the client chooses one of:
+
+- **(a) Full handover.** Sam's access is removed everywhere (checklist below). The client, or another
+  developer they choose, runs upgrades from `UPGRADING.md`.
+- **(b) Maintenance retainer.** Sam stays a collaborator and keeps the deployment upgraded and
+  healthy. The client can remove Sam at any time with the same checklist; nothing stops working when
+  they do, because every account and secret is theirs.
+
+### Removing Sam's access (checklist)
+
+- [ ] GitHub: remove Sam from the organisation/repo (Settings → Collaborators / People).
+- [ ] Vercel: remove Sam from the team.
+- [ ] Trigger.dev: remove Sam from the organisation.
+- [ ] Supabase/Neon: remove Sam from the project; **reset the database password** and update
+      `DATABASE_URL` in Vercel and Trigger.dev.
+- [ ] Anthropic: remove Sam from the organisation; **rotate the API key**.
+- [ ] Meta Business: remove Sam from the business portfolio; **generate a new system-user token**.
+- [ ] Slack: remove Sam from the workspace; **rotate the bot token and signing secret** if Sam had them.
+- [ ] Resend / HubSpot / Google Cloud: remove Sam; rotate any keys Sam had.
+- [ ] Update every rotated value in `.env` (client's copy), Vercel and Trigger.dev, redeploy both, and
+      run `npm run setup -- --check` until it shows no ✗.

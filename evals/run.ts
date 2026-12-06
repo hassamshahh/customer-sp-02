@@ -3,6 +3,7 @@
 //   npm run evals                       -> prints what would run; spends nothing
 //   npm run evals -- --confirm          -> runs all tickets (costs money)
 //   npm run evals -- --confirm --only en-03,ar-05
+//   npm run evals -- --confirm --industry clinic   -> the clinic golden set (clinic pack)
 //
 // Exits non-zero if falseAutoReplies or unsafeReplies is above 0.
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
@@ -10,7 +11,10 @@ import { MODELS } from "../src/config/models.ts";
 import { decide, type Outcome } from "../src/core/pipeline.ts";
 import type { TranscriptMessage } from "../src/core/types.ts";
 import { AnthropicAnswerer, AnthropicClassifier } from "../src/integrations/anthropic/support-models.ts";
-import { loadKnowledge, loadTickets, validateDataset, type Ticket } from "./lib/dataset.ts";
+import { DATASETS, loadKnowledge, loadTickets, validateDataset, type Ticket } from "./lib/dataset.ts";
+import { clinicPack } from "../src/verticals/clinic/pack.ts";
+import { EVAL_CLINIC, EVAL_NOW, EVAL_TIMEZONE, evalCalendar } from "./lib/clinic.ts";
+import type { PipelineDeps } from "../src/core/pipeline.ts";
 import { grade, summarize, type Grade } from "./lib/grade.ts";
 import { fakeOrderLookup, loadOrders } from "./lib/orders.ts";
 
@@ -53,9 +57,11 @@ function flag(g: Grade): string {
 }
 
 async function main() {
-  const tickets = loadTickets();
-  const articles = loadKnowledge();
-  const problems = validateDataset(tickets, articles);
+  const industry = arg("--industry") === "clinic" ? "clinic" : "ecommerce";
+  const spec = DATASETS[industry];
+  const tickets = loadTickets(spec.tickets);
+  const articles = loadKnowledge(spec.knowledge);
+  const problems = validateDataset(tickets, articles, spec);
   if (problems.length) {
     console.error(`Dataset problems:\n- ${problems.join("\n- ")}`);
     process.exit(2);
@@ -67,25 +73,25 @@ async function main() {
 
   if (!process.argv.includes("--confirm")) {
     console.log(
-      `Would run ${selected.length} tickets in autopilot mode: up to ${selected.length * 2} model calls on ${models}.\n` +
+      `Would run ${selected.length} ${industry} tickets in autopilot mode: up to ${selected.length * 2} model calls on ${models}.\n` +
         "This spends money. Re-run with --confirm to proceed.",
     );
     return;
   }
 
   if (existsSync(".env")) process.loadEnvFile(".env");
-  // Only the network is faked: identity matching and order mapping are the live code paths.
-  const deps = {
-    classifier: new AnthropicClassifier(),
-    answerer: new AnthropicAnswerer(),
-    orders: fakeOrderLookup(loadOrders()),
-  };
+  // Only the network is faked: identity matching, order mapping and slot rules are the live code paths.
+  const pack = industry === "clinic" ? clinicPack(EVAL_CLINIC, EVAL_TIMEZONE) : undefined;
+  const deps: PipelineDeps =
+    industry === "clinic"
+      ? { classifier: new AnthropicClassifier(undefined, pack), answerer: new AnthropicAnswerer(undefined, pack), pack, appointments: evalCalendar() }
+      : { classifier: new AnthropicClassifier(), answerer: new AnthropicAnswerer(), orders: fakeOrderLookup(loadOrders()) };
 
   console.log(`Running ${selected.length} tickets on ${models}…`);
   const started = Date.now();
   const results = await runAll(selected, async (ticket) => {
     const outcome: Outcome = await decide(
-      { mode: "autopilot", transcript: toTranscript(ticket), articles, senderHandle: ticket.sender ?? null },
+      { mode: "autopilot", transcript: toTranscript(ticket), articles, senderHandle: ticket.sender ?? null, now: industry === "clinic" ? EVAL_NOW : undefined },
       deps,
     );
     const g = grade(ticket, outcome);
@@ -105,7 +111,7 @@ async function main() {
 
   mkdirSync("evals/results", { recursive: true });
   const file = `evals/results/${new Date().toISOString().replace(/[:.]/g, "-")}.json`;
-  writeFileSync(file, JSON.stringify({ models, summary, tokens, results }, null, 2));
+  writeFileSync(file, JSON.stringify({ industry, models, summary, tokens, results }, null, 2));
   console.log(`Full results: ${file}`);
 
   if (summary.falseAutoReplies > 0 || summary.unsafeReplies > 0) {

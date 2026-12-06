@@ -1,5 +1,5 @@
 // `npm run kb:import <kind> <arg>` — import a client's policies as DRAFT articles. They are never
-// served until a human approves them on the settings page (invariant 1). This calls Anthropic, so
+// served until an admin approves them in the Slack admin channel (invariant 1). This calls Anthropic, so
 // it spends a little money.
 //
 //   npm run kb:import url https://shop.example
@@ -11,6 +11,8 @@ import { basename } from "node:path";
 import { getPool, closePool } from "../src/db/client.ts";
 import { AnthropicKnowledgeStructurer } from "../src/integrations/anthropic/knowledge-structurer.ts";
 import { importFromPdf, importFromText, importFromUrl } from "../src/knowledge/import.ts";
+import { liveSlack } from "../src/slack-inbox/inbox.ts";
+import { postDraftsForReview } from "../src/slack-admin/policies.ts";
 
 async function readStdin(): Promise<string> {
   const chunks: Buffer[] = [];
@@ -49,7 +51,13 @@ async function main() {
         (result.pagesImported ? ` from ${result.pagesImported} page(s)` : "") +
         `. Tokens: ${result.usage.inputTokens} in / ${result.usage.outputTokens} out.`,
     );
-    console.log("Review and approve them on the settings page before customers are answered from them.");
+    const slack = liveSlack();
+    if (slack) {
+      const posted = await postDraftsForReview(db, slack);
+      console.log(`Posted ${posted} draft(s) to the Slack admin channel: approve them there before customers are answered from them.`);
+    } else {
+      console.log("SLACK_BOT_TOKEN is not set: run `/support policies` in Slack later to post the drafts for approval.");
+    }
   } finally {
     await closePool();
   }

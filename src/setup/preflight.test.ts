@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { Env } from "../config/env.ts";
 import { expectedSignature } from "../channels/whatsapp/signature.ts";
-import { checkLiveSite, checkSlackWebhook, checkTriggerEnv, checkWhatsAppAccount, jobEnvNames } from "./preflight.ts";
+import { checkLiveSite, checkSlackApp, checkTriggerEnv, checkWhatsAppAccount, jobEnvNames } from "./preflight.ts";
+import { slackSignature } from "../integrations/slack/verify.ts";
 
 type Route = (url: URL, init: RequestInit) => { status?: number; body: unknown } | undefined;
 
@@ -92,7 +93,7 @@ describe("checkTriggerEnv", () => {
     WHATSAPP_ACCESS_TOKEN: "tok",
     WHATSAPP_PHONE_NUMBER_ID: "1400",
     WHATSAPP_APP_SECRET: "web-only",
-    ADMIN_PASSWORD_HASH: "web-only",
+    SLACK_SIGNING_SECRET: "web-only",
   };
   const vars = (list: { name: string; value: string; isSecret?: boolean }[], status = 200): Route => (u) =>
     u.pathname === "/api/v1/projects/proj_x/envvars/prod" ? { status, body: list } : undefined;
@@ -173,20 +174,25 @@ describe("checkLiveSite", () => {
   });
 });
 
-describe("checkSlackWebhook", () => {
-  const e = { SLACK_WEBHOOK_URL: "https://hooks.slack.com/services/T0/B0/x" };
-  const slack = (status: number, body: string): typeof fetch => (async () => new Response(body, { status })) as unknown as typeof fetch;
-
-  it("confirms a live webhook without posting a message", async () => {
-    expect(levels(await checkSlackWebhook(e, slack(400, "no_text")))).toEqual(["ok"]);
+describe("Slack app checks", () => {
+  it("confirms the bot token with auth.test", async () => {
+    const ok = (async () => new Response(JSON.stringify({ ok: true, team: "Zari" }), { status: 200 })) as unknown as typeof fetch;
+    expect(text(await checkSlackApp({ SLACK_BOT_TOKEN: "xoxb-1" }, ok))).toContain("connected to Zari");
+    const bad = (async () => new Response(JSON.stringify({ ok: false, error: "invalid_auth" }), { status: 200 })) as unknown as typeof fetch;
+    expect(levels(await checkSlackApp({ SLACK_BOT_TOKEN: "xoxb-1" }, bad))).toEqual(["error"]);
   });
 
-  it("fails a removed webhook or archived channel", async () => {
-    expect(text(await checkSlackWebhook(e, slack(404, "no_service")))).toContain("not working");
-    expect(text(await checkSlackWebhook(e, slack(410, "channel_is_archived")))).toContain("channel_is_archived");
-  });
-
-  it("checks nothing when Slack is not used", async () => {
-    expect(await checkSlackWebhook({}, slack(500, ""))).toEqual([]);
+  it("checks the deployment holds the same Slack signing secret", async () => {
+    const e = { SITE_URL: "https://shop.example", SLACK_SIGNING_SECRET: "sign" };
+    const site = (secret: string): typeof fetch =>
+      (async (input: RequestInfo | URL, init: RequestInit = {}) => {
+        const u = new URL(String(input));
+        if (u.pathname === "/health") return new Response("{}", { status: 200 });
+        const h = init.headers as Record<string, string>;
+        const good = h["x-slack-signature"] === slackSignature(String(init.body), h["x-slack-request-timestamp"]!, secret);
+        return good ? new Response(JSON.stringify({ challenge: JSON.parse(String(init.body)).challenge }), { status: 200 }) : new Response("no", { status: 401 });
+      }) as unknown as typeof fetch;
+    expect(levels(await checkLiveSite(e, site("sign")))).toEqual(["ok", "ok"]);
+    expect(text(await checkLiveSite(e, site("other")))).toContain("SLACK_SIGNING_SECRET in Vercel differs");
   });
 });

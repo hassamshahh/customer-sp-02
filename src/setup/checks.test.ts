@@ -1,13 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { loadClientConfig, type ClientConfig } from "../config/client.ts";
 import type { Env } from "../config/env.ts";
-import { envChecks, templatesNeeded, webhookAddresses } from "./checks.ts";
+import { envChecks, placeholderProblems, slackConfigProblems, templatesNeeded, webhookAddresses } from "./checks.ts";
 
 const base: Env = {
   DATABASE_URL: "postgres://x",
   ANTHROPIC_API_KEY: "k",
-  ADMIN_PASSWORD_HASH: "h",
-  SESSION_SECRET: "s",
+  SLACK_BOT_TOKEN: "xoxb-1",
+  SLACK_SIGNING_SECRET: "s",
   TRIGGER_SECRET_KEY: "tr_prod_x",
   TRIGGER_PROJECT_REF: "proj_x",
   SITE_URL: "https://support.shop.example",
@@ -22,8 +22,6 @@ const whatsapp: Env = {
   WHATSAPP_WABA_ID: "w",
   // Owner alerts reach the operator by WhatsApp (base has an operator email but no email sender).
   OPERATOR_ALERT_WHATSAPP: "923000000000",
-  // Handoffs reach the team in Slack (the staff in config() have only an email, and base cannot send email).
-  SLACK_WEBHOOK_URL: "https://hooks.slack.com/services/T0/B0/x",
 };
 
 function config(over: Partial<Parameters<typeof loadClientConfig>[0] & object> = {}): ClientConfig {
@@ -34,6 +32,8 @@ function config(over: Partial<Parameters<typeof loadClientConfig>[0] & object> =
     staff: [{ name: "Owner", email: "owner@shop.example" }],
     handoff: "alert",
     modules: [],
+    slackAdminChannelId: "CADMIN0001",
+    slackAdmins: ["UADMIN0001"],
     ...over,
   });
 }
@@ -45,9 +45,9 @@ describe("setup checks", () => {
     expect(errors({ ...base, RESEND_API_KEY: "re", EMAIL_FROM_ADDRESS: "s@shop.example" }, config())).toEqual([]);
   });
 
-  it("always needs the database, AI, settings password, jobs and site URL", () => {
+  it("always needs the database, AI, Slack, jobs and site URL", () => {
     const msgs = errors({}, config()).join(" ");
-    for (const k of ["DATABASE_URL", "ANTHROPIC_API_KEY", "ADMIN_PASSWORD_HASH", "SESSION_SECRET", "TRIGGER_SECRET_KEY", "SITE_URL"]) {
+    for (const k of ["DATABASE_URL", "ANTHROPIC_API_KEY", "SLACK_BOT_TOKEN", "SLACK_SIGNING_SECRET", "TRIGGER_SECRET_KEY", "SITE_URL"]) {
       expect(msgs).toContain(k);
     }
     expect(errors({ ...base, SITE_URL: "http://x.example/path" }, config()).join(" ")).toContain("bare https");
@@ -72,14 +72,17 @@ describe("setup checks", () => {
 
   it("needs inbound and outbound email settings for the email channel and the weekly report", () => {
     expect(errors(base, config({ modules: ["email"] })).join(" ")).toContain("POSTMARK_INBOUND_WEBHOOK_TOKEN");
-    expect(errors(base, config({ modules: ["weekly_report"] })).join(" ")).toContain("weekly report");
+    // The weekly report is posted to the Slack admin channel; without email it is only a warning.
+    const weekly = envChecks(base, config({ modules: ["weekly_report"] }));
+    expect(weekly.filter((x) => x.level === "error")).toEqual([]);
+    expect(weekly.map((x) => x.message).join(" ")).toContain("Slack admin channel only");
   });
 
   it("fails loudly when owner alerts could reach nobody", () => {
-    const { OPERATOR_ALERT_EMAIL: _, ...noOperator } = base;
-    // Staff have only an email address and nothing can send email; no operator channel works.
+    const { OPERATOR_ALERT_EMAIL: _, SLACK_BOT_TOKEN: _t, ...noOperator } = base;
+    // Staff have only an email address, nothing can send email, no operator channel, and no Slack.
     expect(errors(noOperator, config()).join(" ")).toContain("reach nobody");
-    expect(errors(base, config()).join(" ")).toContain("reach nobody");
+    expect(errors({ ...noOperator, OPERATOR_ALERT_EMAIL: "ops@example.com" }, config()).join(" ")).toContain("reach nobody");
   });
 
   it("sends owner alerts to the client's staff when no operator is set", () => {
@@ -115,17 +118,19 @@ describe("setup checks", () => {
     expect(templatesNeeded(config(), { OPERATOR_ALERT_WHATSAPP: "923000000000" }).map((t) => t.name)).toEqual(["maton_owner_alert"]);
   });
 
-  it("fails when a handoff could reach nobody, and Slack alone is enough", () => {
-    const slack = "https://hooks.slack.com/services/T0/B0/x";
-    expect(errors(base, config()).join(" ")).toContain("Handoff alerts");
-    expect(errors({ ...base, SLACK_WEBHOOK_URL: slack }, config()).join(" ")).not.toContain("Handoff alerts");
-    // With no operator and no reachable staff, Slack also carries the owner alerts.
+  it("Slack is required: token, signing secret, admin channel and at least one admin", () => {
+    const { SLACK_BOT_TOKEN: _t, SLACK_SIGNING_SECRET: _s, ...noSlack } = base;
+    const msgs = errors(noSlack, config({ slackAdminChannelId: undefined, slackAdmins: [] })).join(" ");
+    for (const k of ["SLACK_BOT_TOKEN", "SLACK_SIGNING_SECRET", "slackAdminChannelId", "slackAdmins"]) expect(msgs).toContain(k);
+    expect(errors({ ...base, SLACK_BOT_TOKEN: "xoxp-user" }, config()).join(" ")).toContain("xoxb-");
+    // With no operator and no reachable staff, the Slack admin channel carries the owner alerts.
     const { OPERATOR_ALERT_EMAIL: _, ...noOperator } = base;
-    expect(errors({ ...noOperator, SLACK_WEBHOOK_URL: slack }, config())).toEqual([]);
+    expect(errors(noOperator, config())).toEqual([]);
   });
 
-  it("refuses a Slack URL that is not an Incoming Webhook", () => {
-    expect(errors({ ...base, SLACK_WEBHOOK_URL: "https://myteam.slack.com/archives/C123" }, config()).join(" ")).toContain("Incoming Webhook");
+  it("refuses a Slack channel or member given by name instead of id", () => {
+    expect(() => config({ slackAdminChannelId: "#support-admin" })).toThrow("channel id");
+    expect(() => config({ slackAdmins: ["@ali"] })).toThrow("member id");
   });
 
   it("prints the webhook addresses for the channels in use", () => {
@@ -134,5 +139,32 @@ describe("setup checks", () => {
     expect(lines).toContain("https://support.shop.example/webhooks/whatsapp");
     expect(lines).toContain("smb_message_echoes");
     expect(lines).toContain("/webhooks/email/<POSTMARK_INBOUND_WEBHOOK_TOKEN>");
+    expect(lines).toContain("/webhooks/slack/commands");
+    expect(lines).not.toContain("Settings page");
+  });
+});
+
+describe("placeholderProblems", () => {
+  it("lists every placeholder still in client/config.ts", () => {
+    const c = config({ businessName: "Example Shop", staff: [{ name: "Owner", whatsapp: "+920000000000", email: "owner@example.com" }] });
+    expect(placeholderProblems(c)).toHaveLength(3);
+    const slack = config({ slackAdminChannelId: "C0000000000", slackAdmins: ["U0000000000"], modules: ["slack_inbox"], slackInbox: { channelId: "C0000000000" } });
+    expect(placeholderProblems(slack).join(" ")).toMatch(/slackAdminChannelId.*slackAdmins.*slackInbox/);
+  });
+  it("passes a real configuration", () => {
+    expect(placeholderProblems(config({ businessName: "Zari Threads", staff: [{ name: "Ali", whatsapp: "+923001234567", email: "ali@zari.pk" }] }))).toEqual([]);
+  });
+});
+
+describe("Slack inbox setup", () => {
+  const inboxConfig = (slackInbox?: object) => config({ modules: ["slack_inbox"], ...(slackInbox ? { slackInbox } : {}) });
+  it("needs the bot token, signing secret and inbox channel when the module is built in", () => {
+    const msgs = errors({ ...base, RESEND_API_KEY: "re", EMAIL_FROM_ADDRESS: "s@x.example" }, inboxConfig()).join(" ");
+    expect(msgs).toContain("slackInbox.channelId");
+    expect(slackConfigProblems(inboxConfig())).toHaveLength(1);
+  });
+  it("passes with the inbox channel set, and prints the Slack request URLs", () => {
+    expect(errors({ ...base, RESEND_API_KEY: "re", EMAIL_FROM_ADDRESS: "s@x.example" }, inboxConfig({ channelId: "C0123ABCD" }))).toEqual([]);
+    expect(webhookAddresses("https://x.example", base, inboxConfig({ channelId: "C0123ABCD" })).join(" ")).toContain("/webhooks/slack/interactions");
   });
 });

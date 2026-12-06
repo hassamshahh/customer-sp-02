@@ -1,4 +1,5 @@
-// Builds the deployed web app: webhooks, /health and the settings page, in one Hono app. Everything
+// Builds the deployed web app: webhooks and /health, in one Hono app (no HTML pages: clients manage
+// everything in Slack). Everything
 // slow happens in Trigger.dev tasks; this only verifies, stores and queues. src/server.ts is the
 // entry Vercel runs.
 import { Hono } from "hono";
@@ -7,14 +8,20 @@ import { clientConfig } from "../../client/config.ts";
 import { env, required } from "../config/env.ts";
 import { getPool } from "../db/client.ts";
 import { createApp, type Enqueuer, type WebhookConfig } from "./app.ts";
-import { createAdminApp } from "../admin/app.ts";
-import { AnthropicKnowledgeStructurer } from "../integrations/anthropic/knowledge-structurer.ts";
-import type { handleMessageTask } from "../jobs/tasks.ts";
+import type { handleMessageTask, handleSlackEventTask } from "../jobs/tasks.ts";
+import type { SlackEnqueuer } from "./slack.ts";
+import { liveSlack } from "../slack-inbox/inbox.ts";
+import { integrationChecks } from "../alerts/integrations.ts";
+import type { AdminConfig } from "../slack-admin/panel.ts";
 
 // Queue one stored message. The idempotency key is the message id, so a webhook retried by the
 // vendor (or a double submit) never runs the same message twice.
 export const triggerEnqueuer: Enqueuer = async (messageId) => {
   await tasks.trigger<typeof handleMessageTask>("handle-message", { messageId }, { idempotencyKey: `message-${messageId}` });
+};
+
+export const triggerSlackEnqueuer: SlackEnqueuer = async (eventId) => {
+  await tasks.trigger<typeof handleSlackEventTask>("handle-slack-event", { eventId }, { idempotencyKey: `slack-${eventId}` });
 };
 
 // Only the channels this client uses need their secrets. An unused channel gets a value nothing
@@ -35,22 +42,20 @@ export function webhookConfigFromEnv(): WebhookConfig {
   };
 }
 
-export function createServer(deps: { enqueue?: Enqueuer } = {}): Hono {
+// adminConfig: only for `npm run demo` (a stand-in client); production reads client/config.ts.
+export function createServer(deps: { enqueue?: Enqueuer; enqueueSlack?: SlackEnqueuer; adminConfig?: AdminConfig } = {}): Hono {
   const db = getPool();
   // Fails loudly at startup if the queue key is missing: a webhook that cannot queue must not 2xx.
   required("TRIGGER_SECRET_KEY");
   const app = new Hono();
-  app.route("/", createApp({ db, enqueue: deps.enqueue ?? triggerEnqueuer, config: webhookConfigFromEnv() }));
   app.route(
     "/",
-    createAdminApp({
+    createApp({
       db,
-      config: {
-        adminPasswordHash: required("ADMIN_PASSWORD_HASH"),
-        sessionSecret: required("SESSION_SECRET"),
-        businessName: clientConfig.businessName,
-      },
-      structurer: env().ANTHROPIC_API_KEY ? new AnthropicKnowledgeStructurer() : undefined,
+      enqueue: deps.enqueue ?? triggerEnqueuer,
+      config: webhookConfigFromEnv(),
+      slack: { signingSecret: env().SLACK_SIGNING_SECRET ?? NEVER, enqueue: deps.enqueueSlack ?? triggerSlackEnqueuer, slack: liveSlack, config: deps.adminConfig },
+      integrationChecks: integrationChecks(db),
     }),
   );
   return app;

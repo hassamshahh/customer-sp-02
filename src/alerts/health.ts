@@ -23,14 +23,23 @@ export const PROCESSING = {
   undecidedAfterMinutes: 15,
 } as const;
 
-export type HealthChecks = { database: boolean; background: boolean | null; processing: boolean | null };
+// integrations: optional connections the deployment depends on (Slack, the CRM), each true (works),
+// false (refused) or null (not used / could not tell). Reported only when present.
+export type HealthChecks = {
+  database: boolean;
+  background: boolean | null;
+  processing: boolean | null;
+  integrations?: Record<string, boolean | null>;
+};
+export type IntegrationChecks = () => Promise<Record<string, boolean | null>>;
 
 export function healthReport(checks: HealthChecks): {
   status: 200 | 503;
-  body: { ok: boolean; database: string; background: string; processing: string };
+  body: { ok: boolean; database: string; background: string; processing: string } & Record<string, string | boolean>;
 } {
+  const integrations = Object.entries(checks.integrations ?? {}).filter(([, v]) => v !== null);
   // Unknown state (the database was unreachable) is not counted twice.
-  const ok = checks.database && checks.background !== false && checks.processing !== false;
+  const ok = checks.database && checks.background !== false && checks.processing !== false && integrations.every(([, v]) => v);
   return {
     status: ok ? 200 : 503,
     body: {
@@ -38,6 +47,7 @@ export function healthReport(checks: HealthChecks): {
       database: checks.database ? "ok" : "unreachable",
       background: checks.background === null ? "unknown" : checks.background ? "ok" : "stalled",
       processing: checks.processing === null ? "unknown" : checks.processing ? "ok" : "failing",
+      ...Object.fromEntries(integrations.map(([k, v]) => [k, v ? "ok" : "failing"])),
     },
   };
 }
@@ -51,7 +61,7 @@ const UNDECIDED =
   "   and not exists (select 1 from messages h where h.conversation_id = m.conversation_id and h.author = 'human'" +
   "     and h.created_at > m.created_at - $3::interval))";
 
-export async function runHealthChecks(db: pg.Pool): Promise<HealthChecks> {
+export async function runHealthChecks(db: pg.Pool, integrationChecks?: IntegrationChecks): Promise<HealthChecks> {
   try {
     await db.query("select 1");
   } catch {
@@ -87,5 +97,12 @@ export async function runHealthChecks(db: pg.Pool): Promise<HealthChecks> {
     processing = null;
   }
 
-  return { database: true, background, processing };
+  if (!integrationChecks) return { database: true, background, processing };
+  let integrations: Record<string, boolean | null> = {};
+  try {
+    integrations = await integrationChecks();
+  } catch {
+    integrations = {};
+  }
+  return { database: true, background, processing, integrations };
 }

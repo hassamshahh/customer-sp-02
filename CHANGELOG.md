@@ -1,0 +1,51 @@
+# Changelog
+
+Engine releases. Client repos record the release they run in `.engine-version` and upgrade by
+merging the next tag (see `UPGRADING.md`).
+
+## v1.1.0
+
+Tagged by Sam after review of `feature/v1.1` (the branch records `.engine-version` = v1.1.0).
+
+Engine template and upgrade path, Slack inbox and control panel (the settings website is removed),
+HubSpot CRM sync, and industry packs (e-commerce refactored out of core, plus a clinic pack with
+appointments). See `UPGRADING.md` → "v1.1.0" for env vars, migrations, templates and settings.
+
+- Engine vs client repo: `.engine-version`, `npm run check:boundary` (in CI), placeholders in
+  `client/config.ts` that setup refuses to run with, `UPGRADING.md`, handover docs.
+- Slack inbox module (`slack_inbox`): a thread per handed-off conversation with the transcript; Take
+  over, Send suggestion (confirm modal), Resolve; staff replies in the thread go to the customer; every
+  staff action audited (`staff_actions`). Migration 0006.
+- Slack control panel (required): App Home, settings modals, policy review in the admin channel,
+  broadcasts with a confirm step, `/support` commands; admins only (`slackAdmins`). Owner alerts,
+  failed deliveries and the weekly report post to the admin channel. Removed: the settings website,
+  admin login, `set-password`, `login_failures` (migration 0007), the incoming-webhook Slack alerts.
+  Added `npm run contacts:import`.
+- CRM sync module (`crm_sync`, HubSpot): one note per audited decision on the contact (upsert by
+  phone/email, idempotent), tags from config, no transcript unless `crm.sendTranscript`; its own
+  `crm-sync` task, so the CRM never delays a reply. Migration 0008, `HUBSPOT_ACCESS_TOKEN`.
+- Industry packs (`src/verticals/`): e-commerce specifics (order intents, order gates, order prompt text, order-cancel
+  keywords) moved out of core into the `ecommerce` pack with no behaviour change (prompts byte-identical). New config
+  field `industry` (default `"ecommerce"`).
+- Clinic pack (`industry: "clinic"`): appointment booking, rescheduling and cancelling on Google Calendar
+  through fixed offers the patient confirms with a button (new invariant 10: confirmed, idempotent,
+  audited in `appointment_actions`); mandatory escalation of any clinical question and of emergencies
+  (fixed emergency message with the clinic's number); deposits escalate; no clinical content in alerts,
+  the Slack parent card or the CRM. Module `appointment_reminders` (24h and 2h templates with
+  Confirm/Reschedule/Cancel). Migration 0009, `GOOGLE_SERVICE_ACCOUNT_EMAIL`/`_KEY`, clinic golden set.
+
+## v1.0.0
+
+The first per-client release, ported from the frozen SaaS (`customer-sp-01`).
+
+- WhatsApp (Meta Cloud API) and email (Postmark inbound, Resend/Postmark outbound) channels; Hono
+  webhooks on Vercel verify signatures on the raw body, store, dedupe, and enqueue Trigger.dev jobs.
+- AI replies grounded in approved policy articles only, with citations validated in code; shadow and
+  autopilot modes; mandatory escalations (anger, legal/safety, privacy, payment disputes, money,
+  low confidence, prompt injection); every decision audited.
+- Live Shopify order lookup with identity matching; COD confirmation (Shopify/WooCommerce),
+  abandoned-cart reminders, broadcasts with STOP/JOIN consent, welcome menu, weekly report.
+- Staff handoff alerts by WhatsApp template, email and Slack incoming webhook; owner alerts;
+  failed-delivery alerts; message-flood guard; `/health` with database, background and processing.
+- Settings website (policies, settings, orders, broadcasts, activity) behind one admin password.
+- `npm run setup` with live preflight (Meta IDs and token, Trigger.dev env, deployed secrets).

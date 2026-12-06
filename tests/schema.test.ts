@@ -20,15 +20,20 @@ describe("schema", () => {
   it("creates the core tables", async () => {
     expect(await tableNames()).toEqual([
       "abandoned_carts",
+      "appointment_actions",
+      "appointments",
       "articles",
       "contacts",
       "conversations",
+      "crm_syncs",
       "decisions",
       "job_runs",
-      "login_failures",
       "messages",
       "owner_alerts",
       "settings",
+      "slack_events",
+      "slack_posts",
+      "staff_actions",
       "store_orders",
     ]);
   });

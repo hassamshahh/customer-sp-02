@@ -11,6 +11,11 @@ import type { Env } from "../config/env.ts";
 import { WHATSAPP_LIMITS } from "../config/channels.ts";
 import { expectedSignature } from "../channels/whatsapp/signature.ts";
 import type { Check } from "./checks.ts";
+import { slackSignature } from "../integrations/slack/verify.ts";
+import { SlackWebApi } from "../integrations/slack/client.ts";
+import { HubSpotCrm } from "../integrations/hubspot/client.ts";
+import { GoogleCalendar, serviceAccountFromEnv } from "../integrations/google-calendar/client.ts";
+import type { ClientConfig } from "../config/client.ts";
 
 type Fetch = typeof fetch;
 type GraphError = { message?: string; code?: number; error_subcode?: number; error_user_msg?: string };
@@ -120,15 +125,14 @@ export async function checkWhatsAppAccount(
 // Trigger.dev: the jobs run there, with their own copy of the environment.
 // ---------------------------------------------------------------------------------------------
 
-// Read only by the web app (settings page, webhooks) or by these scripts, never by a job.
+// Read only by the web app (webhooks) or by these scripts, never by a job.
 const NOT_NEEDED_BY_JOBS: ReadonlySet<keyof Env> = new Set<keyof Env>([
-  "ADMIN_PASSWORD_HASH",
-  "SESSION_SECRET",
   "TRIGGER_SECRET_KEY",
   "TRIGGER_PROJECT_REF",
   "WHATSAPP_VERIFY_TOKEN",
   "WHATSAPP_APP_SECRET",
   "POSTMARK_INBOUND_WEBHOOK_TOKEN",
+  "SLACK_SIGNING_SECRET",
 ]);
 
 export function jobEnvNames(e: Env): (keyof Env)[] {
@@ -170,7 +174,10 @@ function isRedacted(value: string): boolean {
 // The deployed site (Vercel): answering, and holding the same webhook secrets as .env.
 // ---------------------------------------------------------------------------------------------
 
-export async function checkLiveSite(e: Pick<Env, "SITE_URL" | "WHATSAPP_VERIFY_TOKEN" | "WHATSAPP_APP_SECRET">, fetchImpl: Fetch = fetch): Promise<Check[]> {
+export async function checkLiveSite(
+  e: Pick<Env, "SITE_URL" | "WHATSAPP_VERIFY_TOKEN" | "WHATSAPP_APP_SECRET" | "SLACK_SIGNING_SECRET">,
+  fetchImpl: Fetch = fetch,
+): Promise<Check[]> {
   const base = (e.SITE_URL ?? "").replace(/\/+$/, "");
   const out: Check[] = [];
   const health = await getJson(fetchImpl, `${base}/health`);
@@ -205,36 +212,64 @@ export async function checkLiveSite(e: Pick<Env, "SITE_URL" | "WHATSAPP_VERIFY_T
     if (p.status === 200) out.push({ level: "ok", message: "the deployment has the same WHATSAPP_APP_SECRET" });
     else out.push({ level: "error", message: `the deployment refused a correctly signed WhatsApp event (HTTP ${p.status}): WHATSAPP_APP_SECRET in Vercel differs from .env, so every customer message would be refused.` });
   }
+
+  // Slack: a signed url_verification must come back with its challenge.
+  if (e.SLACK_SIGNING_SECRET) {
+    const body = JSON.stringify({ type: "url_verification", challenge: "preflight-slack" });
+    const ts = String(Math.floor(Date.now() / 1000));
+    const s = await getJson(fetchImpl, `${base}/webhooks/slack/events`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-slack-request-timestamp": ts, "x-slack-signature": slackSignature(body, ts, e.SLACK_SIGNING_SECRET) },
+      body,
+    });
+    if (s.status === 200 && s.body.challenge === "preflight-slack") out.push({ level: "ok", message: "the deployment has the same SLACK_SIGNING_SECRET" });
+    else out.push({ level: "error", message: `the deployment refused a correctly signed Slack request (HTTP ${s.status}): SLACK_SIGNING_SECRET in Vercel differs from .env, so Slack buttons and replies would be refused.` });
+  }
   return out;
 }
 
-// ---------------------------------------------------------------------------------------------
-// Slack: the webhook is live, without posting anything to the channel. An empty post is refused
-// with "no_text" by a working webhook, and with no_service / invalid_token / channel_is_archived
-// by one that was removed or whose channel is gone.
-// ---------------------------------------------------------------------------------------------
-
-export async function checkSlackWebhook(e: Pick<Env, "SLACK_WEBHOOK_URL">, fetchImpl: Fetch = fetch): Promise<Check[]> {
-  if (!e.SLACK_WEBHOOK_URL) return [];
-  let status = 0;
-  let text = "";
+// The Slack app's bot token works (auth.test), without posting anything.
+export async function checkSlackApp(e: Pick<Env, "SLACK_BOT_TOKEN">, fetchImpl: Fetch = fetch): Promise<Check[]> {
+  if (!e.SLACK_BOT_TOKEN) return [];
   try {
-    const res = await fetchImpl(e.SLACK_WEBHOOK_URL, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: "{}",
-      signal: AbortSignal.timeout(20_000),
-    });
-    status = res.status;
-    text = (await res.text()).trim();
+    const r = await new SlackWebApi(e.SLACK_BOT_TOKEN, fetchImpl).authTest();
+    return [{ level: "ok", message: `the Slack app is connected${r.team ? ` to ${r.team}` : ""}` }];
   } catch (error) {
-    return [{ level: "error", message: `Slack could not be reached: ${(error as Error).message}` }];
+    return [{ level: "error", message: `SLACK_BOT_TOKEN is not accepted by Slack (${(error as Error).message}). Reinstall the app to the workspace and copy the Bot User OAuth Token.` }];
   }
-  if (/no_text|missing_text/i.test(text)) return [{ level: "ok", message: "the Slack webhook is live (nothing was posted)" }];
-  return [
-    {
-      level: "error",
-      message: `SLACK_WEBHOOK_URL is not working (HTTP ${status}: ${text.slice(0, 80) || "no answer"}). Make a new Incoming Webhook for the team's channel.`,
-    },
-  ];
+}
+
+// Clinic: the service account can read every configured calendar (read-only; nothing is written).
+export async function checkCalendars(
+  e: Pick<Env, "GOOGLE_SERVICE_ACCOUNT_EMAIL" | "GOOGLE_SERVICE_ACCOUNT_KEY">,
+  c: Pick<ClientConfig, "clinic" | "timezone">,
+  fetchImpl: Fetch = fetch,
+): Promise<Check[]> {
+  const account = serviceAccountFromEnv(e.GOOGLE_SERVICE_ACCOUNT_EMAIL, e.GOOGLE_SERVICE_ACCOUNT_KEY);
+  if (!account || !c.clinic) return [];
+  const out: Check[] = [];
+  for (const doctor of c.clinic.doctors) {
+    const one = { ...c.clinic, doctors: [doctor] };
+    try {
+      await new GoogleCalendar(one, c.timezone, account, fetchImpl).ping();
+      out.push({ level: "ok", message: `Google Calendar: ${doctor.name}'s calendar is readable` });
+    } catch (error) {
+      out.push({
+        level: "error",
+        message: `Google Calendar (${doctor.name}): ${(error as Error).message}. Share the calendar with ${account.email} ("Make changes to events").`,
+      });
+    }
+  }
+  return out;
+}
+
+// HubSpot (module crm_sync): the private app token works (a read-only call; nothing is written).
+export async function checkHubSpot(e: Pick<Env, "HUBSPOT_ACCESS_TOKEN">, fetchImpl: Fetch = fetch): Promise<Check[]> {
+  if (!e.HUBSPOT_ACCESS_TOKEN) return [];
+  try {
+    await new HubSpotCrm(e.HUBSPOT_ACCESS_TOKEN, "support_tags", fetchImpl).ping();
+    return [{ level: "ok", message: "HubSpot accepts HUBSPOT_ACCESS_TOKEN" }];
+  } catch (error) {
+    return [{ level: "error", message: `HubSpot: ${(error as Error).message}. Check the private app's token and its crm.objects.contacts read/write scopes.` }];
+  }
 }

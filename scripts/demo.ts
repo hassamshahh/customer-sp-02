@@ -1,13 +1,12 @@
 // `npm run demo` — runs this client end to end on your machine, with nothing real involved:
 //   - a throwaway local Postgres (created, migrated, deleted afterwards; never DATABASE_URL);
-//   - the real webhook app, settings page, pipeline, dispatch, staff alerts and scheduled jobs;
+//   - the real webhook app, Slack control panel, pipeline, dispatch, staff alerts and scheduled jobs;
 //   - stand-ins for Meta, Resend and Shopify that record what WOULD be sent (any other outside
 //     call is blocked), and a scripted AI instead of Anthropic (free, no key needed).
 // It ignores .env, so it can never message a real customer or touch a real database. It proves the
 // wiring and the safety rules, not the quality of real AI answers (that is `npm run evals`).
 import { createHmac } from "node:crypto";
 import { clientConfig } from "../client/config.ts";
-import { hashPassword } from "../src/admin/auth.ts";
 import { runOwnerAlerts } from "../src/alerts/owner.ts";
 import { sendTextEmail } from "../src/alerts/email.ts";
 import type { Outcome } from "../src/core/pipeline.ts";
@@ -22,29 +21,44 @@ import { handleInboundMessage, type HandleResult } from "../src/jobs/handle-mess
 import { runSweep } from "../src/jobs/sweep.ts";
 import { sendWeeklyReport } from "../src/jobs/weekly-report.ts";
 import { syncCarts } from "../src/orders/cart-sync.ts";
+import { handleSlackEvent } from "../src/jobs/handle-slack-event.ts";
+import { SlackWebApi } from "../src/integrations/slack/client.ts";
+import { slackSignature } from "../src/integrations/slack/verify.ts";
+import type { Inbox } from "../src/slack-inbox/inbox.ts";
+import { ACTION } from "../src/slack-inbox/blocks.ts";
+import { ADMIN, ADMIN_VIEW, POLICY } from "../src/slack-admin/views.ts";
+import type { AdminConfig } from "../src/slack-admin/panel.ts";
+import { MODULES } from "../src/config/client.ts";
+import { importOptIn } from "../src/db/contacts.ts";
+import { parseContacts } from "../src/outreach/contacts-file.ts";
+import { HubSpotCrm } from "../src/integrations/hubspot/client.ts";
+import { runCrmSync } from "../src/crm/sync.ts";
 import { syncCodOrders } from "../src/orders/cod-sync.ts";
 import { createServer } from "../src/webhooks/server.ts";
+import type { ClinicConfig } from "../src/config/client.ts";
+import { FakeCalendar } from "../src/integrations/google-calendar/fake.ts";
+import { slotRules } from "../src/integrations/google-calendar/rules.ts";
+import { clinicPack } from "../src/verticals/clinic/pack.ts";
+import { sendAppointmentReminders } from "../src/appointments/reminders.ts";
 
 // ---------------------------------------------------------------------------------------------
 // Environment: dummy values only. Every real credential is removed first.
 // ---------------------------------------------------------------------------------------------
 const DEMO_PORT = "55499"; // not the test suite's port, so both can run at once
 for (const key of Object.keys(process.env)) {
-  if (/^(DATABASE_URL|ANTHROPIC_|SLACK_|SHOPIFY_|WOOCOMMERCE_|TRIGGER_|WHATSAPP_|POSTMARK_|RESEND_|EMAIL_|ADMIN_|SESSION_|OPERATOR_|SITE_URL)/.test(key)) {
+  if (/^(DATABASE_URL|ANTHROPIC_|SLACK_|SHOPIFY_|WOOCOMMERCE_|TRIGGER_|WHATSAPP_|POSTMARK_|RESEND_|EMAIL_|ADMIN_|SESSION_|OPERATOR_|HUBSPOT_|SITE_URL)/.test(key)) {
     delete process.env[key];
   }
 }
-const PASSWORD = "demo-password-123";
 const APP_SECRET = "app-secret-demo";
 const PM_TOKEN = "pm-demo-token";
 const SUPPORT_ADDRESS = "help@support.demo-shop.example";
+const SLACK_SECRET = "slack-signing-demo";
 Object.assign(process.env, {
   LOCAL_PG_PORT: DEMO_PORT,
   TRIGGER_SECRET_KEY: "tr_dev_demo",
   TRIGGER_PROJECT_REF: "proj_demo",
   SITE_URL: "https://demo-shop.example",
-  SESSION_SECRET: "demo-session-secret-0123456789abcdef",
-  ADMIN_PASSWORD_HASH: hashPassword(PASSWORD),
   WHATSAPP_PHONE_NUMBER_ID: "PNID123",
   WHATSAPP_ACCESS_TOKEN: "EAAdemo",
   WHATSAPP_VERIFY_TOKEN: "verify-demo",
@@ -58,6 +72,8 @@ Object.assign(process.env, {
   SHOPIFY_SHOP_DOMAIN: "demo-shop.myshopify.com",
   SHOPIFY_ACCESS_TOKEN: "shpat_demo",
   OPERATOR_ALERT_EMAIL: "operator@demo-ops.example",
+  SLACK_BOT_TOKEN: "xoxb-demo",
+  SLACK_SIGNING_SECRET: SLACK_SECRET,
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -95,6 +111,17 @@ const lookupOrders: Record<string, unknown> = {
 };
 const TEMPLATES_ON_ACCOUNT = ["maton_team_alert", "maton_cod_confirm", "cart_reminder", "spring_sale"];
 
+// Slack stand-in: every Web API call the inbox makes, recorded.
+type SlackCall = { method: string; body: Record<string, unknown>; ts?: string };
+const slackCalls: SlackCall[] = [];
+let slackSeq = 1_800_000_000;
+
+// HubSpot stand-in: contacts and notes kept in memory.
+type HubObject = { id: string; properties: Record<string, string> };
+const hubspotContacts: HubObject[] = [];
+const hubspotNotes: HubObject[] = [];
+const hubspotCalls: string[] = [];
+
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
 globalThis.fetch = (async (input: RequestInfo | URL, init: RequestInit = {}) => {
@@ -113,12 +140,58 @@ globalThis.fetch = (async (input: RequestInfo | URL, init: RequestInit = {}) => 
           (c.parameters ?? []).map((p) => p.text ?? p.payload),
         );
         sent.push({ kind: "whatsapp_template", to: body.to, summary: `template ${body.template.name} [${params.join(" | ")}]`, raw: body });
+      } else if (body.type === "interactive") {
+        const titles = (body.interactive.action?.buttons ?? []).map((b: { reply: { title: string } }) => b.reply.title);
+        sent.push({ kind: "whatsapp_text", to: body.to, summary: `${body.interactive.body?.text ?? ""} [buttons: ${titles.join(" | ")}]`, raw: body });
       } else {
         sent.push({ kind: "whatsapp_text", to: body.to, summary: body.text?.body ?? JSON.stringify(body), raw: body });
       }
       return json({ messages: [{ id: `wamid.out.${sent.length}` }] });
     }
     return json({ success: true });
+  }
+  if (url.startsWith("https://api.hubapi.com/")) {
+    const path = new URL(url).pathname;
+    hubspotCalls.push(`${init.method ?? "GET"} ${path}`);
+    if (path === "/crm/v3/objects/contacts/search") {
+      const f = body.filterGroups[0].filters[0];
+      const hit = hubspotContacts.find((c) => c.properties[f.propertyName] === f.value);
+      return json({ total: hit ? 1 : 0, results: hit ? [{ id: hit.id, properties: hit.properties }] : [] });
+    }
+    if (path === "/crm/v3/objects/contacts" && init.method === "POST") {
+      const c = { id: String(900 + hubspotContacts.length), properties: { ...body.properties } };
+      hubspotContacts.push(c);
+      return json(c, 201);
+    }
+    const one = /^\/crm\/v3\/objects\/contacts\/(\w+)$/.exec(path);
+    if (one) {
+      const c = hubspotContacts.find((x) => x.id === one[1]);
+      if (!c) return json({ message: "not found" }, 404);
+      if (init.method === "PATCH") Object.assign(c.properties, body.properties);
+      return json(c);
+    }
+    if (path === "/crm/v3/objects/notes") {
+      const n = { id: String(700 + hubspotNotes.length), properties: body.properties };
+      hubspotNotes.push(n);
+      return json(n, 201);
+    }
+    return json({ results: [] });
+  }
+  if (url.startsWith("https://hooks.slack.com/commands/")) {
+    slackCalls.push({ method: "response_url", body });
+    return new Response("ok", { status: 200 });
+  }
+  if (url.startsWith("https://slack.com/api/")) {
+    const method = url.slice("https://slack.com/api/".length);
+    if (method === "chat.postMessage") {
+      const ts = `${slackSeq++}.000200`;
+      slackCalls.push({ method, body, ts });
+      return json({ ok: true, channel: body.channel, ts });
+    }
+    slackCalls.push({ method, body });
+    if (method === "users.info") return json({ ok: true, user: { profile: { display_name: body.user === "UALI" ? "Ali (support)" : String(body.user) } } });
+    if (method === "auth.test") return json({ ok: true, team: "Demo Shop", user_id: "UBOT" });
+    return json({ ok: true });
   }
   if (url === "https://api.resend.com/emails") {
     const to = Array.isArray(body.to) ? body.to.join(", ") : String(body.to);
@@ -208,9 +281,26 @@ await applyMigrations(pgServer.url);
 const db = getPool();
 
 const queue: string[] = [];
-const app = createServer({ enqueue: async (id) => void queue.push(id) });
+const slackQueue: string[] = [];
+// The demo client is built with every module, and Hina is its Slack admin; Bilal is staff.
+const ADMIN_CHANNEL = "CDEMOADMIN";
+const OWNER = "UHINA";
+const STAFF = "UBILAL";
+const demoAdmin: AdminConfig = { ...clientConfig, modules: MODULES.filter((m) => m !== "slack_inbox"), slackAdmins: [OWNER], slackAdminChannelId: ADMIN_CHANNEL };
+const app = createServer({ enqueue: async (id) => void queue.push(id), enqueueSlack: async (id) => void slackQueue.push(id), adminConfig: demoAdmin });
+// Off until section 11 switches the Slack inbox on.
+let demoInbox: Inbox | null = null;
 // What the handle-message task does in production, with the scripted AI.
-const handle = async (id: string) => handleInboundMessage(db, id, { pipeline: { classifier, answerer, orders: await loadOrderLookup(db) } });
+const handle = async (id: string) => handleInboundMessage(db, id, { pipeline: { classifier, answerer, orders: await loadOrderLookup(db) }, inbox: demoInbox });
+async function drainSlack(): Promise<string[]> {
+  const statuses: string[] = [];
+  for (let id = slackQueue.shift(); id; id = slackQueue.shift()) statuses.push((await handleSlackEvent(db, id, { inbox: demoInbox, config: demoAdmin, structurer: null })).status);
+  return statuses;
+}
+function signedSlack(path: string, body: string, contentType: string) {
+  const ts = String(Math.floor(Date.now() / 1000));
+  return app.request(path, { method: "POST", headers: { "content-type": contentType, "x-slack-request-timestamp": ts, "x-slack-signature": slackSignature(body, ts, SLACK_SECRET) }, body });
+}
 async function drain(): Promise<HandleResult[]> {
   const results: HandleResult[] = [];
   for (let id = queue.shift(); id; id = queue.shift()) results.push(await handle(id));
@@ -229,22 +319,32 @@ function describe(r: HandleResult | undefined): string {
   return `AUTO-REPLY (${o.confidence})`;
 }
 
-// Settings page session.
-let cookie = "";
-let csrf = "";
-async function adminGet(path: string): Promise<{ res: Response; html: string }> {
-  const res = await app.request(path, { headers: { cookie } });
-  const html = await res.text();
-  const m = /name="_csrf" value="([^"]+)"/.exec(html);
-  if (m?.[1]) csrf = m[1];
-  return { res, html };
-}
-async function adminPost(path: string, fields: Record<string, string | string[]>): Promise<Response> {
-  const form = new URLSearchParams({ _csrf: csrf });
-  for (const [k, v] of Object.entries(fields)) for (const x of Array.isArray(v) ? v : [v]) form.append(k, x);
-  return app.request(path, { method: "POST", headers: { cookie, "content-type": "application/x-www-form-urlencoded" }, body: form.toString() });
-}
-const location = (res: Response) => decodeURIComponent(res.headers.get("location") ?? "");
+// The Slack control panel (stand-in Slack): buttons, modal submissions and /support commands, signed
+// like Slack signs them.
+let trigger = 0;
+const interact = (payload: Record<string, unknown>) =>
+  signedSlack("/webhooks/slack/interactions", `payload=${encodeURIComponent(JSON.stringify({ trigger_id: `demo-trig-${++trigger}`, ...payload }))}`, "application/x-www-form-urlencoded");
+const homeClick = (actionId: string, user = OWNER) => interact({ type: "block_actions", user: { id: user }, container: { type: "view" }, actions: [{ action_id: actionId, value: actionId }] });
+const cardClick = (actionId: string, articleId: string, user = OWNER) =>
+  interact({ type: "block_actions", user: { id: user }, container: { type: "message", channel_id: ADMIN_CHANNEL }, channel: { id: ADMIN_CHANNEL }, actions: [{ action_id: actionId, value: articleId }] });
+type Field = { value?: string; selected_option?: { value: string }; selected_options?: { value: string }[] };
+const submitView = (callbackId: string, fields: Record<string, Field>, privateMetadata = "", user = OWNER) =>
+  interact({
+    type: "view_submission",
+    user: { id: user },
+    view: {
+      callback_id: callbackId,
+      private_metadata: privateMetadata,
+      blocks: Object.keys(fields).map((k) => ({ type: "input", block_id: k })),
+      state: { values: Object.fromEntries(Object.entries(fields).map(([k, v]) => [k, { [k]: v }])) },
+    },
+  });
+const slashSupport = async (text: string, user = OWNER): Promise<string> => {
+  const body = new URLSearchParams({ command: "/support", text, user_id: user, channel_id: ADMIN_CHANNEL, trigger_id: `demo-trig-${++trigger}`, response_url: "https://hooks.slack.com/commands/T/1/demo" });
+  const res = await signedSlack("/webhooks/slack/commands", body.toString(), "application/x-www-form-urlencoded");
+  return ((await res.json()) as { text: string }).text;
+};
+const modeIs = async () => (await db.query<{ value: unknown }>("select value from settings where key = 'mode'")).rows[0]?.value;
 
 // Channels.
 let emailSeq = 0;
@@ -283,27 +383,38 @@ try {
   let out: Sent[] = [];
 
   // ===========================================================================================
-  section("0. Setup on the settings page");
-  step("Log in");
-  const badLogin = await app.request("/login", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: "password=wrong" });
-  check("wrong password refused", badLogin.status === 401);
-  const login = await app.request("/login", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: `password=${PASSWORD}` });
-  cookie = (login.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
-  check("right password logs in", login.status === 302 && cookie.length > 0);
+  section("0. Setup in Slack (no website: the Slack app is the control panel)");
+  step("The owner opens the app's Home tab");
+  await signedSlack("/webhooks/slack/events", JSON.stringify({ type: "event_callback", event_id: "EvHome1", event: { type: "app_home_opened", user: OWNER, tab: "home" } }), "application/json");
+  await drainSlack();
+  const home = slackCalls.filter((c) => c.method === "views.publish").at(-1);
+  check("App Home shows the mode and the Change buttons", JSON.stringify(home?.body).includes("Shadow") && JSON.stringify(home?.body).includes(ADMIN.editMode));
 
-  step("Policies: two imported drafts, approved on the Policies page");
+  step("A staff member (not an admin) tries to change the mode");
+  await homeClick(ADMIN.editMode, STAFF);
+  check("refused, told so in Home, and audited", JSON.stringify(slackCalls.at(-1)?.body).includes("Only admins") && (await db.query("select 1 from staff_actions where action = 'denied' and slack_user_id = $1", [STAFF])).rows.length === 1);
+
+  step("Policies: two imported drafts are posted to the admin channel and approved there");
   const draft = async (title: string, body: string): Promise<string> =>
     (await db.query<{ id: string }>("insert into articles (title, body, status) values ($1,$2,'draft') returning id", [title, body])).rows[0]!.id;
   const delivery = await draft("Delivery", "We deliver all over Pakistan. Delivery in Lahore and Karachi takes 2 to 3 working days. Other cities take 3 to 5 working days. Delivery is free on orders over Rs 3000.");
   const returns = await draft("Returns", "You can return an unused item within 7 days of delivery. Refunds are handled by our team.");
-  await adminGet("/");
-  for (const id of [delivery, returns]) await adminPost(`/policies/${id}/approve`, {});
-  check("both approved", (await db.query<{ n: number }>("select count(*)::int n from articles where status = 'approved'")).rows[0]!.n === 2);
+  console.log(`   /support policies: ${await slashSupport("policies")}`);
+  check("two review cards in the admin channel", slackCalls.filter((c) => c.method === "chat.postMessage" && c.body.channel === ADMIN_CHANNEL && JSON.stringify(c.body.blocks).includes(POLICY.approve)).length === 2);
+  await cardClick(POLICY.approve, delivery, STAFF);
+  await drainSlack();
+  check("a non-admin cannot approve", (await db.query<{ n: number }>("select count(*)::int n from articles where status = 'approved'")).rows[0]!.n === 0);
+  for (const id of [delivery, returns]) await cardClick(POLICY.approve, id);
+  console.log(`   slack task: ${(await drainSlack()).join(", ")}`);
+  check("both approved by the owner, cards updated", (await db.query<{ n: number }>("select count(*)::int n from articles where status = 'approved'")).rows[0]!.n === 2 && slackCalls.some((c) => c.method === "chat.update" && JSON.stringify(c.body).includes("Approved by")));
 
-  step("Settings: shadow mode, every module on; a welcome menu");
-  const ALL = ["orders", "email", "cod", "broadcasts", "carts", "welcome_menu", "weekly_report"];
-  await adminGet("/settings");
-  check("saved", location(await adminPost("/settings", { mode: "shadow", modules: ALL })).includes("saved"));
+  step("Settings in Slack modals: shadow mode, every module on; a welcome menu");
+  const ALL = demoAdmin.modules;
+  await homeClick(ADMIN.editModules);
+  check("the Modules modal opens", slackCalls.at(-1)?.method === "views.open");
+  check("modules saved", (await submitView(ADMIN_VIEW.modules, { modules: { selected_options: ALL.map((value) => ({ value })) } })).status === 200);
+  await submitView(ADMIN_VIEW.mode, { mode: { selected_option: { value: "shadow" } } });
+  check("saved and audited with the owner", (await modeIs()) === "shadow" && (await db.query("select 1 from staff_actions where action = 'setting' and slack_user_id = $1", [OWNER])).rows.length === 2);
   await setSetting(db, "welcome_menu", {
     enabled: true, keywords: ["menu"], intro: `Welcome to ${clientConfig.businessName}! Reply with a number:`,
     options: [{ label: "Delivery times", action: "article", articleId: delivery }, { label: "Talk to a person", action: "handoff" }],
@@ -322,10 +433,9 @@ try {
   out = showSent(mark);
   check("nothing sent to the customer; staff get the draft", outcomeOf(r[0])?.decision === "draft" && !out.some((m) => m.to === AYESHA) && staffAlerted(out));
 
-  step("The owner switches to autopilot");
-  await adminGet("/settings");
-  await adminPost("/settings", { mode: "autopilot", modules: ALL });
-  check("mode is autopilot", (await db.query<{ value: unknown }>("select value from settings where key = 'mode'")).rows[0]?.value === "autopilot");
+  step("The owner switches to autopilot (Mode modal in Slack)");
+  await submitView(ADMIN_VIEW.mode, { mode: { selected_option: { value: "autopilot" } } });
+  check("mode is autopilot", (await modeIs()) === "autopilot");
 
   step("Same question, now answered automatically");
   mark = sent.length;
@@ -473,9 +583,9 @@ try {
 
   // ===========================================================================================
   section("4. Abandoned-cart reminders");
-  await adminGet("/orders");
-  check("cart settings saved on the Orders page", location(await adminPost("/orders/carts", { delayHours: "1", templateName: "cart_reminder", templateLanguage: "en", variables: "{name}\r\n{link}" })).includes("Saved"));
-  check("a system template is refused", location(await adminPost("/orders/carts", { delayHours: "1", templateName: "maton_cod_confirm" })).includes("approved"));
+  const cartFields = (templateName: string): Record<string, Field> => ({ delayHours: { value: "1" }, templateName: { value: templateName }, templateLanguage: { value: "en" }, variables: { value: "{name}\n{link}" } });
+  check("cart settings saved in the Slack modal", (await (await submitView(ADMIN_VIEW.carts, cartFields("cart_reminder"))).text()) === "");
+  check("a system template is refused next to the field", (await (await submitView(ADMIN_VIEW.carts, cartFields("maton_cod_confirm"))).text()).includes("approved marketing templates"));
   // As if carts were switched on 3 hours ago, so 2-hour-old checkouts count.
   const cartSettings = (await db.query<{ value: Record<string, unknown> }>("select value from settings where key = 'carts'")).rows[0]!.value;
   await setSetting(db, "carts", { ...cartSettings, activeFrom: iso(3 * 3_600_000) });
@@ -501,12 +611,17 @@ try {
   check("running again reminds nobody", (await syncCarts(db)).reminded === 0);
 
   // ===========================================================================================
-  section("5. Broadcasts (Broadcasts page)");
-  await adminGet("/broadcasts");
-  console.log(`   import: ${location(await adminPost("/broadcasts/import", { contacts: `923005550000,Asad\r\n${SANA},Sana` }))}`);
+  section("5. Broadcasts (Slack modal, with a confirm step)");
+  const imported = await importOptIn(db, parseContacts(`phone,name\n923005550000,Asad\n${SANA},Sana`));
+  console.log(`   npm run contacts:import: added ${imported.added}, skipped ${imported.skippedOptedOut} who opted out`);
   mark = sent.length;
-  console.log(`   send: ${location(await adminPost("/broadcasts/send", { template: "spring_sale", language: "en" }))}`);
+  const step1 = (await (await submitView(ADMIN_VIEW.broadcast, { template: { value: "spring_sale" }, language: { value: "en" } })).json()) as { view: { private_metadata: string; submit: { text: string } } };
+  console.log(`   confirm button: "${step1.view.submit.text}"`);
+  check("nothing is sent before the confirm", sent.length === mark);
+  await submitView(ADMIN_VIEW.broadcastConfirm, {}, step1.view.private_metadata);
+  await drainSlack();
   out = showSent(mark);
+  check("the result is posted to the admin channel", slackCalls.some((c) => c.method === "chat.postMessage" && c.body.channel === ADMIN_CHANNEL && String(c.body.text).includes("spring_sale")));
   check("sent to the opted-in only, never to Sana who said STOP", out.length === 3 && !out.some((m) => m.to === SANA));
 
   // ===========================================================================================
@@ -561,14 +676,182 @@ try {
   check("emailed to staff", report.sent === true || staffEmails.length === 0);
 
   // ===========================================================================================
-  section("10. Settings pages");
-  for (const path of ["/", "/settings", "/orders", "/broadcasts", "/activity"]) {
-    const { res } = await adminGet(path);
-    check(`${path} loads`, res.status === 200);
+  section("10. /support commands (instead of the old Orders and Activity pages)");
+  const status = await slashSupport("status");
+  console.log(status.split("\n").map((l) => `   ${l}`).join("\n"));
+  check("/support status has today's numbers", status.includes("Answered automatically") && status.includes("Open handoffs"));
+  check("/support activity lists decisions", (await slashSupport("activity", STAFF)).includes("Latest"));
+  const orderAnswer = await slashSupport("order 2001", STAFF);
+  check("/support order 2001 shows the synced order", orderAnswer.includes("#2001") && orderAnswer.includes("confirmed"));
+  check("/support import is admins only", (await slashSupport("import https://demo-shop.example", STAFF)).includes("Only admins"));
+  for (const path of ["/", "/login", "/settings", "/orders", "/broadcasts", "/activity"]) {
+    check(`no web page at ${path}`, (await app.request(path)).status === 404);
   }
-  const ordersPage = (await adminGet("/orders")).html;
-  check("Orders page lists #2001 and #2002", ordersPage.includes("#2001") && ordersPage.includes("#2002"));
-  check("pages need a login", (await app.request("/orders")).status === 302);
+
+  // ===========================================================================================
+  section("11. Slack inbox (stand-in Slack): escalation -> take over -> staff reply -> resolve");
+  const INBOX = "CDEMOINBOX";
+  demoInbox = { slack: new SlackWebApi("xoxb-demo"), settings: { channelId: INBOX, mirrorAll: false, businessName: clientConfig.businessName } };
+  const ZARA = "923335550000";
+  step("A customer asks for a refund on WhatsApp");
+  await text(ZARA, "Zara", "I want a refund for my lawn suit");
+  await drain();
+  const parent = slackCalls.find((c) => c.method === "chat.postMessage" && c.body.channel === INBOX && !c.body.thread_ts);
+  check("the handoff opens a thread in the inbox channel", Boolean(parent));
+  const inThread = () => slackCalls.filter((c) => c.method === "chat.postMessage" && c.body.thread_ts === parent?.ts);
+  check("the thread starts with the conversation so far", JSON.stringify(inThread()[0]?.body ?? {}).includes("I want a refund for my lawn suit"));
+  const convo = (await db.query<{ id: string; decision: string }>(
+    "select c.id, d.id as decision from conversations c join decisions d on d.conversation_id = c.id where c.customer_handle = $1 order by d.created_at desc limit 1",
+    [ZARA],
+  )).rows[0]!;
+  const click = (actionId: string, trigger: string) =>
+    signedSlack(
+      "/webhooks/slack/interactions",
+      `payload=${encodeURIComponent(JSON.stringify({ type: "block_actions", user: { id: "UALI" }, trigger_id: trigger, container: { channel_id: INBOX, message_ts: parent?.ts }, actions: [{ action_id: actionId, value: JSON.stringify({ c: convo.id, d: convo.decision }) }] }))}`,
+      "application/x-www-form-urlencoded",
+    );
+
+  step("Ali presses Take over");
+  await click(ACTION.takeOver, "demo-trigger-1");
+  await drainSlack();
+  const paused = (await db.query<{ taken_over_name: string | null }>("select taken_over_name from conversations where id = $1", [convo.id])).rows[0];
+  check("the assistant is paused and the card shows who took over", paused?.taken_over_name === "Ali (support)" && slackCalls.some((c) => c.method === "chat.update" && JSON.stringify(c.body).includes("Taken over by Ali")));
+
+  step("The customer writes again: it appears in the thread, and the assistant stays quiet");
+  mark = sent.length;
+  await text(ZARA, "Zara", "Hello? It was the wrong size");
+  r = await drain();
+  check("posted into the thread", inThread().some((c) => String(c.body.text).includes("It was the wrong size")));
+  check("no automatic reply while a person has it", r[0]?.status === "skipped" && sent.length === mark);
+
+  step("Ali replies in the thread; it goes to the customer on WhatsApp");
+  mark = sent.length;
+  await signedSlack(
+    "/webhooks/slack/events",
+    JSON.stringify({ type: "event_callback", event_id: "EvDemo1", event: { type: "message", channel: INBOX, user: "UALI", text: "Hi Zara, sorry about that. We'll exchange it for the right size.", ts: "1800000999.000001", thread_ts: parent?.ts } }),
+    "application/json",
+  );
+  console.log(`   slack task: ${(await drainSlack()).join(", ")}`);
+  out = showSent(mark);
+  check("the staff reply reached the customer", out.some((m) => m.kind === "whatsapp_text" && m.to === ZARA && m.summary.includes("exchange it")));
+  check("audited with the Slack user", (await db.query("select 1 from staff_actions where action = 'reply' and slack_user_id = 'UALI'")).rows.length === 1);
+
+  step("Ali presses Resolve");
+  await click(ACTION.resolve, "demo-trigger-2");
+  await drainSlack();
+  const resolved = (await db.query<{ status: string; paused_until: Date | null }>("select status, paused_until from conversations where id = $1", [convo.id])).rows[0];
+  check("resolved, and the assistant answers this customer again", resolved?.status === "resolved" && resolved.paused_until === null);
+
+  // ===========================================================================================
+  section("12. CRM sync (stand-in HubSpot): after the reply, in its own task");
+  demoInbox = null;
+  const crmQueue: string[] = [];
+  const ZAINAB = "923336660000";
+  await text(ZAINAB, "Zainab Ali", "I want a refund for order #2001");
+  const [handled] = await (async () => {
+    const out2: HandleResult[] = [];
+    for (let id = queue.shift(); id; id = queue.shift()) out2.push(await handleInboundMessage(db, id, { pipeline: { classifier, answerer, orders: null }, inbox: null, enqueueCrm: async (d) => void crmQueue.push(d) }));
+    return out2;
+  })();
+  check("the reply path only queued the sync", handled?.status === "processed" && crmQueue.length === 1 && hubspotCalls.length === 0);
+  const crmConfig = { provider: "hubspot" as const, sendTranscript: false, tagProperty: "support_tags", tags: [{ tag: "escalated", decision: "escalate" as const }] };
+  const crmApi = new HubSpotCrm("pat-demo", crmConfig.tagProperty);
+  console.log(`   crm-sync task: ${JSON.stringify(await runCrmSync(db, crmQueue[0]!, { crm: crmApi, config: crmConfig }))}`);
+  console.log(`   retried: ${JSON.stringify(await runCrmSync(db, crmQueue[0]!, { crm: crmApi, config: crmConfig }))}`);
+  check("one contact, one note, tagged; a retry adds nothing", hubspotContacts.length === 1 && hubspotNotes.length === 1 && hubspotContacts[0]?.properties.support_tags === "escalated");
+  const note = String(hubspotNotes[0]?.properties.hs_note_body);
+  console.log(`   note: ${note.replace(/<br>/g, " | ")}`);
+  check("the outcome and reason label, and no transcript (sendTranscript is off)", note.includes("Handed to a person") && !note.includes("Transcript:"));
+
+  // ===========================================================================================
+  section("13. Clinic pack (stand-in calendar): booking, a reminder with Reschedule, a clinical question");
+  // The same engine with industry "clinic": a doctor open every day, so the demo finds times whenever it runs.
+  const demoClinic: ClinicConfig = {
+    emergencyNumber: "1122",
+    doctors: [{ id: "dr-sana", name: "Dr Sana Malik", calendarId: "sana@example.com", days: [0, 1, 2, 3, 4, 5, 6], open: "08:00", close: "20:00" }],
+    slotMinutes: 20, bufferMinutes: 0, minNoticeMinutes: 120, bookingDays: 14, offerHours: 24,
+  };
+  const TZ = "Asia/Karachi";
+  const calendar = new FakeCalendar(slotRules(demoClinic, TZ));
+  const clinicStaff: string[] = [];
+  const clinicClassifier: Classifier = {
+    classify: async ({ transcript }) => {
+      const t = lastCustomer(transcript);
+      const base: Classification = { ...scriptedClassification(t), orderSpecific: false, orderReference: null };
+      if (/ibuprofen|tablet|fever/i.test(t)) return { classification: { ...base, intent: "clinical_question", flags: ["clinical_question"] }, usage };
+      return { classification: { ...base, intent: "appointment_booking", appointmentSpecific: false, doctor: null, preferredDay: null }, usage };
+    },
+  };
+  const neverAnswers: Answerer = { answer: async () => { throw new Error("the clinic demo never asks the answerer"); } };
+  const clinicDeps = {
+    classifier: clinicClassifier, answerer: neverAnswers, pack: clinicPack(demoClinic, TZ), orders: null,
+    appointments: calendar, clinic: { config: demoClinic, timezone: TZ }, notifyStaff: async (t: string) => void clinicStaff.push(t),
+  };
+  const clinicDrain = async () => {
+    const results: HandleResult[] = [];
+    for (let id = queue.shift(); id; id = queue.shift()) results.push(await handleInboundMessage(db, id, { pipeline: clinicDeps, inbox: null }));
+    return results;
+  };
+  const MARIAM = "923451230000";
+
+  step("A patient asks for an appointment: the reply is a fixed offer of free times, as buttons");
+  mark = sent.length;
+  await text(MARIAM, "Mariam", "Hi, I'd like to book an appointment please");
+  await clinicDrain();
+  out = showSent(mark);
+  const offer = out.find((m) => m.to === MARIAM && (m.raw as { type?: string }).type === "interactive");
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const buttons: { reply: { id: string; title: string } }[] = (offer?.raw as any)?.interactive?.action?.buttons ?? [];
+  check("an offer with three time buttons, and nothing booked yet", buttons.length === 3 && calendar.events.size === 0);
+
+  step("She taps the second time: that tap is the confirmation");
+  mark = sent.length;
+  const choice = buttons[1]!.reply;
+  await whatsapp(MARIAM, "Mariam", { type: "interactive", interactive: { type: "button_reply", button_reply: { id: choice.id, title: choice.title } } });
+  await clinicDrain();
+  out = showSent(mark);
+  check("booked in the calendar once, and she is told", calendar.events.size === 1 && out.some((m) => m.to === MARIAM && m.summary.startsWith("Booked:")));
+  const actions = (await db.query<{ action: string; status: string; staff_notified: boolean }>("select action, status, staff_notified from appointment_actions")).rows;
+  check("audited with an idempotency key, staff told", actions.length === 1 && actions[0]?.status === "done" && actions[0].staff_notified && clinicStaff.length === 1);
+  console.log(`   staff: ${clinicStaff[0]}`);
+
+  step("Tomorrow's reminder goes out; she taps Reschedule, then a new time");
+  // Booked earlier for ~23 hours from now (an appointment made last week), so the 24-hour reminder is due.
+  const soon = Math.ceil((Date.now() + 23 * 3_600_000) / 1_200_000) * 1_200_000;
+  const existing = calendar.add({ doctorId: "dr-sana", start: new Date(soon).toISOString(), end: new Date(soon + 1_200_000).toISOString(), patientHandle: MARIAM, patientName: "Mariam" });
+  await db.query(
+    "insert into appointments (provider_id, doctor_id, starts_at, ends_at, patient_handle, patient_name, created_at) values ($1, 'dr-sana', $2, $3, $4, 'Mariam', now() - interval '7 days')",
+    [existing.id, existing.start, existing.end, MARIAM],
+  );
+  const reminders: { to: string; name: string; buttonPayloads?: string[] }[] = [];
+  const reminderRun = await sendAppointmentReminders(db, { config: demoClinic, timezone: TZ }, "Demo Clinic", {
+    calendar, templateReady: async () => ({ ready: true }), sendTemplate: async (s) => (reminders.push(s), { providerMessageId: `wamid.rem.${reminders.length}` }),
+  });
+  console.log(`   reminders: ${JSON.stringify(reminderRun)}; ${reminders.map((s) => s.name).join(", ")}`);
+  check("one 24-hour reminder with Confirm / Reschedule / Cancel", reminders.length === 1 && reminders[0]?.buttonPayloads?.length === 3);
+  const reschedule = reminders[0]?.buttonPayloads?.[1] ?? "";
+  mark = sent.length;
+  await whatsapp(MARIAM, "Mariam", { type: "button", button: { payload: reschedule, text: "Reschedule" } });
+  await clinicDrain();
+  out = showSent(mark);
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const moves: { reply: { id: string; title: string } }[] = (out.find((m) => (m.raw as { type?: string }).type === "interactive")?.raw as any)?.interactive?.action?.buttons ?? [];
+  check("new times offered, nothing moved yet", moves.length === 3 && calendar.events.get(existing.id)?.start === existing.start);
+  mark = sent.length;
+  await whatsapp(MARIAM, "Mariam", { type: "interactive", interactive: { type: "button_reply", button_reply: { id: moves[0]!.reply.id, title: moves[0]!.reply.title } } });
+  await clinicDrain();
+  out = showSent(mark);
+  check("moved in the calendar, and she is told", calendar.events.get(existing.id)?.start !== existing.start && out.some((m) => m.summary.startsWith("Done:")));
+
+  step("A medication question: never answered by the assistant");
+  mark = sent.length;
+  const NOOR = "923459870000";
+  await text(NOOR, "Noor", "Can I take ibuprofen with my blood pressure tablets?");
+  r = await clinicDrain();
+  console.log(`   ${describe(r[0])}`);
+  out = showSent(mark);
+  check("handed to staff as a clinical question", reasonOf(r[0]) === "clinical_question");
+  check("the patient gets only the fixed holding message", !out.some((m) => m.to === NOOR && /ibuprofen/i.test(m.summary)));
 } catch (error) {
   console.error("\nThe demo stopped with an error:", error);
   failed.push(`error: ${(error as Error).message}`);

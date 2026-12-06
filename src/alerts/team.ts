@@ -4,7 +4,7 @@ import type { Outcome } from "../core/pipeline.ts";
 // What a staff alert says when a conversation needs a person. Pure, so the content rules are
 // tested: the customer's own words NEVER go out — only the AI's short staff summary (email), and
 // the WhatsApp alert carries no summary at all (a phone lock screen would show it). Every alert
-// links to the settings page, where the conversation can be read.
+// links to Slack, where the conversation can be read.
 
 const SUMMARY_MAX = 200;
 

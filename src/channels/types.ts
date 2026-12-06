@@ -16,6 +16,8 @@ export type OutboundMessage = {
   // reply should return to (the client's inbound address). Null for WhatsApp.
   senderName: string | null;
   connectionAddress: string | null;
+  // Reply buttons (WhatsApp interactive). Email ignores them: its text lists the options by number.
+  buttons?: { id: string; title: string }[] | null;
 };
 
 export type SendResult = {

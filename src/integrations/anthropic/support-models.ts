@@ -2,15 +2,10 @@ import Anthropic from "@anthropic-ai/sdk";
 import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
 import { z } from "zod";
 import { MODELS } from "../../config/models.ts";
-import { buildKnowledgeBlock, buildOrderBlock } from "../../core/grounding.ts";
+import { buildKnowledgeBlock } from "../../core/grounding.ts";
+import { answerInstruction, answerSystemPrompt, classifierSystemPrompt, formatTranscript } from "../../core/prompts.ts";
+import { DEFAULT_PACK, type IndustryPack } from "../../verticals/index.ts";
 import {
-  ANSWER_SYSTEM_PROMPT,
-  answerInstruction,
-  CLASSIFIER_SYSTEM_PROMPT,
-  formatTranscript,
-} from "../../core/prompts.ts";
-import {
-  INTENTS,
   LANGUAGES,
   RISK_FLAGS,
   type AnswerInput,
@@ -23,21 +18,17 @@ import {
 } from "../../core/types.ts";
 import { createAnthropicClient, effortOf, fallback } from "./client.ts";
 
-const ClassificationSchema = z.object({
-  language: z.enum(LANGUAGES),
-  intent: z.enum(INTENTS),
-  money_request: z.boolean(),
-  angry_or_threatening: z.boolean(),
-  legal_or_safety: z.boolean(),
-  privacy_request: z.boolean(),
-  payment_dispute: z.boolean(),
-  prompt_injection: z.boolean(),
-  order_specific: z.boolean(),
-  // Copied from the customer's message, never invented. Used only as a lookup key.
-  order_reference: z.string().nullable(),
-  summary_for_staff: z.string(),
-  customer_wants: z.string(),
-});
+// The intent enum, any extra flags and the extra fields are the pack's; the rest is the same for
+// every industry. Field order is part of the schema the model sees: keep it stable.
+const classificationSchema = (pack: IndustryPack) =>
+  z.object({
+    language: z.enum(LANGUAGES),
+    intent: z.enum(pack.intents),
+    ...Object.fromEntries([...RISK_FLAGS, ...pack.classifierFlags].map((f) => [f, z.boolean()])),
+    ...pack.classifierFields,
+    summary_for_staff: z.string(),
+    customer_wants: z.string(),
+  });
 
 const AnswerSchema = z.object({
   can_answer: z.boolean(),
@@ -67,7 +58,16 @@ function assertUsable(message: Anthropic.Beta.BetaMessage) {
 }
 
 export class AnthropicClassifier implements Classifier {
-  constructor(private readonly client: Anthropic = defaultClient()) {}
+  private readonly schema;
+  private readonly systemPrompt: string;
+
+  constructor(
+    private readonly client: Anthropic = defaultClient(),
+    private readonly pack: IndustryPack = DEFAULT_PACK,
+  ) {
+    this.schema = classificationSchema(pack);
+    this.systemPrompt = classifierSystemPrompt(pack.prompts);
+  }
 
   async classify({ transcript }: ClassifierInput) {
     const config = MODELS.supportClassifier;
@@ -75,22 +75,22 @@ export class AnthropicClassifier implements Classifier {
       ...fallback(config),
       model: config.model,
       max_tokens: config.maxOutputTokens,
-      output_config: { ...effortOf(config), format: betaZodOutputFormat(ClassificationSchema) },
+      output_config: { ...effortOf(config), format: betaZodOutputFormat(this.schema) },
       // The same for every message of every workspace, so it is cached.
-      system: [{ type: "text", text: CLASSIFIER_SYSTEM_PROMPT, cache_control: { type: "ephemeral" } }],
+      system: [{ type: "text", text: this.systemPrompt, cache_control: { type: "ephemeral" } }],
       messages: [{ role: "user", content: `${formatTranscript(transcript)}\n\nClassify the latest customer message.` }],
     });
     assertUsable(message);
     const out = message.parsed_output;
     if (!out) throw new Error("Classifier returned no structured output");
 
-    const flags = RISK_FLAGS.filter((f) => out[f as keyof typeof out] === true) as RiskFlag[];
+    const fields = out as Record<string, unknown>;
+    const flags = [...RISK_FLAGS, ...this.pack.classifierFlags].filter((f) => fields[f] === true) as RiskFlag[];
     const classification: Classification = {
       language: out.language,
       intent: out.intent,
       flags,
-      orderSpecific: out.order_specific,
-      orderReference: out.order_reference?.trim() || null,
+      ...this.pack.readClassifierFields(fields),
       summaryForStaff: out.summary_for_staff,
       customerWants: out.customer_wants,
     };
@@ -99,9 +99,17 @@ export class AnthropicClassifier implements Classifier {
 }
 
 export class AnthropicAnswerer implements Answerer {
-  constructor(private readonly client: Anthropic = defaultClient()) {}
+  private readonly systemPrompt: string;
+
+  constructor(
+    private readonly client: Anthropic = defaultClient(),
+    private readonly pack: IndustryPack = DEFAULT_PACK,
+  ) {
+    this.systemPrompt = answerSystemPrompt(pack.prompts);
+  }
 
   async answer(input: AnswerInput) {
+    const liveBlock = this.pack.liveDataBlock(input);
     const config = MODELS.supportAnswer;
     const message = await this.client.beta.messages.parse({
       ...fallback(config),
@@ -110,7 +118,7 @@ export class AnthropicAnswerer implements Answerer {
       output_config: { ...effortOf(config), format: betaZodOutputFormat(AnswerSchema) },
       // Instructions + knowledge are identical for every message in a workspace: cache them.
       system: [
-        { type: "text", text: ANSWER_SYSTEM_PROMPT },
+        { type: "text", text: this.systemPrompt },
         { type: "text", text: buildKnowledgeBlock(input.articles), cache_control: { type: "ephemeral" } },
       ],
       messages: [
@@ -120,8 +128,8 @@ export class AnthropicAnswerer implements Answerer {
           // per-conversation data, so it must not go into the cached system prefix.
           content: [
             formatTranscript(input.transcript),
-            input.order ? buildOrderBlock(input.order) : null,
-            answerInstruction(input.language, input.purpose, Boolean(input.order)),
+            liveBlock,
+            answerInstruction(input.language, input.purpose, liveBlock ? this.pack.prompts.liveDataNote : ""),
           ]
             .filter(Boolean)
             .join("\n\n"),

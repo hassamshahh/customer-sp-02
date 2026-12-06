@@ -35,7 +35,34 @@ export const OWNER_ALERT_TEMPLATE = {
   buttons: [],
 } as const;
 
-export const SYSTEM_TEMPLATES = [WHATSAPP_ALERT_TEMPLATE, COD_TEMPLATE, OWNER_ALERT_TEMPLATE] as const;
+// Appointment reminders (clinic pack, module appointment_reminders): 24 hours and 2 hours before,
+// with Confirm / Reschedule / Cancel quick replies. Values = patient name, clinic, doctor, time.
+// No clinical content: only who, where and when.
+export const APPOINTMENT_REMINDER_24H_TEMPLATE = {
+  name: "maton_appt_reminder_24h",
+  language: "en",
+  category: "utility",
+  body: "Hello {{1}}, this is a reminder of your appointment at {{2}} with {{3}} on {{4}}. Please confirm, or choose to reschedule or cancel.",
+  examples: ["Ayesha", "Example Clinic", "Dr Sana Malik", "Tue 9 Dec 10:00"],
+  buttons: ["Confirm", "Reschedule", "Cancel"],
+} as const;
+
+export const APPOINTMENT_REMINDER_2H_TEMPLATE = {
+  name: "maton_appt_reminder_2h",
+  language: "en",
+  category: "utility",
+  body: "Hello {{1}}, your appointment at {{2}} with {{3}} is coming up at {{4}}. Please confirm, or choose to reschedule or cancel.",
+  examples: ["Ayesha", "Example Clinic", "Dr Sana Malik", "Tue 9 Dec 10:00"],
+  buttons: ["Confirm", "Reschedule", "Cancel"],
+} as const;
+
+export const SYSTEM_TEMPLATES = [
+  WHATSAPP_ALERT_TEMPLATE,
+  COD_TEMPLATE,
+  OWNER_ALERT_TEMPLATE,
+  APPOINTMENT_REMINDER_24H_TEMPLATE,
+  APPOINTMENT_REMINDER_2H_TEMPLATE,
+] as const;
 
 const SYSTEM_TEMPLATE_NAMES: ReadonlySet<string> = new Set(SYSTEM_TEMPLATES.map((t) => t.name));
 export function isSystemTemplate(name: string): boolean {

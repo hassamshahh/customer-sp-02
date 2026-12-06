@@ -1,0 +1,41 @@
+{
+  "store": "Shifa Family Clinic (fictional general and dental clinic, Karachi)",
+  "articles": [
+    {
+      "id": "timings",
+      "version": 1,
+      "title": "Clinic timings",
+      "body": "## Opening hours\n\nThe clinic is open Monday to Saturday, from 9:00 am to 1:00 pm and from 4:00 pm to 6:00 pm. The clinic is closed on Sundays and public holidays.\n\n## Arriving\n\nPlease arrive 10 minutes before your appointment."
+    },
+    {
+      "id": "location",
+      "version": 1,
+      "title": "Location and parking",
+      "body": "## Address\n\nShifa Family Clinic, Plot 12, Khayaban-e-Ittehad, DHA Phase 6, Karachi.\n\n## Parking\n\nFree parking is available in front of the clinic."
+    },
+    {
+      "id": "doctors",
+      "version": 1,
+      "title": "Our doctors",
+      "body": "## General physician\n\nDr Sana Malik sees patients Monday to Saturday, 9:00 am to 1:00 pm.\n\n## Dentist\n\nDr Omar Farooq sees patients on Monday, Wednesday and Friday, 4:00 pm to 6:00 pm."
+    },
+    {
+      "id": "fees",
+      "version": 1,
+      "title": "Consultation fees",
+      "body": "## Fees\n\nA general consultation costs Rs. 2,000. A dental check-up costs Rs. 1,500 and a dental cleaning costs Rs. 2,500.\n\n## Paying\n\nFees are paid at the reception desk after the appointment."
+    },
+    {
+      "id": "cancellations",
+      "version": 1,
+      "title": "Rescheduling and cancelling",
+      "body": "## Changing an appointment\n\nYou can reschedule or cancel an appointment free of charge up to 2 hours before it starts.\n\n## Missed appointments\n\nIf you miss an appointment without telling us, please message us to book a new one."
+    },
+    {
+      "id": "what-to-bring",
+      "version": 1,
+      "title": "What to bring",
+      "body": "## Documents\n\nPlease bring your CNIC and any previous prescriptions or reports to your appointment."
+    }
+  ]
+}

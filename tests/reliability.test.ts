@@ -315,3 +315,12 @@ describe("job runs", () => {
     expect(sweep).toMatchObject({ last_error: "boom", last_ok_at: null });
   });
 });
+
+describe("health: integrations", () => {
+  it("reports a connection the deployment uses, and fails when it is refused", async () => {
+    expect(healthReport(await runHealthChecks(db, async () => ({ slack: true, crm: null }))).body).toMatchObject({ ok: true, slack: "ok" });
+    expect(healthReport(await runHealthChecks(db, async () => ({ slack: null }))).body).not.toHaveProperty("slack");
+    const failing = healthReport(await runHealthChecks(db, async () => ({ slack: false })));
+    expect(failing).toMatchObject({ status: 503, body: { ok: false, slack: "failing" } });
+  });
+});

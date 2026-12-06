@@ -12,8 +12,8 @@ import { existsSync } from "node:fs";
 import { clientConfig } from "../client/config.ts";
 import { env, type Env } from "../src/config/env.ts";
 import { applyMigrations } from "../src/db/migrate.ts";
-import { envChecks, templatesNeeded, usesWhatsApp, webhookAddresses, type Check } from "../src/setup/checks.ts";
-import { checkLiveSite, checkSlackWebhook, checkTriggerEnv, checkWhatsAppAccount } from "../src/setup/preflight.ts";
+import { envChecks, placeholderProblems, templatesNeeded, usesWhatsApp, webhookAddresses, type Check } from "../src/setup/checks.ts";
+import { checkCalendars, checkHubSpot, checkLiveSite, checkSlackApp, checkTriggerEnv, checkWhatsAppAccount } from "../src/setup/preflight.ts";
 import { normaliseShopDomain } from "../src/integrations/shopify/client.ts";
 import { fetchRecentShopifyOrders } from "../src/integrations/shopify/orders.ts";
 import { fetchRecentWooOrders, wooCredentials } from "../src/integrations/woocommerce/client.ts";
@@ -32,6 +32,14 @@ async function main() {
   if (existsSync(".env")) process.loadEnvFile(".env");
   const e = env();
   console.log(`Setting up ${clientConfig.businessName} (modules: ${clientConfig.modules.join(", ") || "none"})${checkOnly ? " — check only" : ""}\n`);
+
+  const placeholders = placeholderProblems(clientConfig);
+  if (placeholders.length) {
+    console.log("client/config.ts still has placeholders:");
+    for (const p of placeholders) fail(p);
+    console.log("\nReplace them with this client's details, then run setup again.");
+    process.exit(1);
+  }
 
   console.log("Environment");
   const checks = envChecks(e, clientConfig);
@@ -82,9 +90,17 @@ async function main() {
     if (!account.some((c) => c.level === "error")) await whatsappTemplates(creds, e);
   }
 
-  if (e.SLACK_WEBHOOK_URL) {
-    console.log("\nSlack");
-    report(await checkSlackWebhook(e));
+  console.log("\nSlack");
+  report(await checkSlackApp(e));
+
+  if (clientConfig.modules.includes("crm_sync")) {
+    console.log("\nCRM (HubSpot)");
+    report(await checkHubSpot(e));
+  }
+
+  if (clientConfig.industry === "clinic") {
+    console.log("\nClinic calendars (Google)");
+    report(await checkCalendars(e, clientConfig));
   }
 
   console.log("\nDeployment");

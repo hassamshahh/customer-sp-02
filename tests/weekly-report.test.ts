@@ -64,4 +64,15 @@ describe("weekly report", () => {
     expect(r.sent).toBe(true);
     expect(sent).toHaveLength(1);
   });
+
+  it("posts to the Slack admin channel, with or without email", async () => {
+    await setSetting(db, "modules", ["weekly_report"]);
+    await seedDecision("auto_reply", null);
+    const posts: string[] = [];
+    const r = await sendWeeklyReport(db, null, async (t) => (posts.push(t), { ok: true }));
+    expect(r).toMatchObject({ sent: true, slack: true });
+    expect(posts[0]).toContain("Customer messages handled: 1");
+    expect(posts[0]).toContain("Settings and policies are in Slack");
+    expect(await sendWeeklyReport(db, null, null)).toEqual({ sent: false, reason: "nowhere to send it" });
+  });
 });
