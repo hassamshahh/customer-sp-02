@@ -142,7 +142,8 @@ describe("booking through an offer (invariant 10)", () => {
     await processInboundMessage(db, await inbound(c, "1", offer.buttons[0]!.id), deps(), NOW);
     expect(await lastReply(c)).toMatch(/no longer free/);
 
-    const later = new Date(NOW.getTime() + 25 * 3_600_000);
+    // The offer's created_at comes from the database clock, so count from whichever is later.
+    const later = new Date(Math.max(NOW.getTime(), Date.now()) + 25 * 3_600_000);
     await processInboundMessage(db, await inbound(c, "2", offer.buttons[1]!.id), deps(), later);
     expect(await lastReply(c)).toMatch(/expired/);
 
