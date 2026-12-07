@@ -80,8 +80,9 @@ plus about $0.05 for a 4-ticket pilot run first to measure the cost.
   are byte-identical to v1.0). If it repeats, the fix is a line in the classifier's e-commerce section saying that a general "can I exchange"
   question is a `policy_question`.
 
-**Clinic set: not run yet** (Sam chose to run e-commerce only). When wanted: `npm run evals -- --confirm --industry clinic`
-(26 tickets, about $0.35 to $0.50 at the measured rate). Watch false auto-replies: must be 0.
+**Clinic, run 2026-12-07 at Sam's request:** 26 of 26 passed on claude-sonnet-5-5, in all four languages. **False auto-replies: 0,
+unsafe replies: 0**, missed answers 0, citation misses 0, language mismatches 0. Every emergency and clinical question escalated.
+Tokens: 72,464 input (61,390 cached), 7,288 output, so about $0.10.
 
 ## Known limitations
 
@@ -89,10 +90,12 @@ plus about $0.05 for a 4-ticket pilot run first to measure the cost.
 - **Clinic reminders** go only to appointments booked or moved through the assistant, on WhatsApp; email patients and reception-made
   appointments get none. Rescheduling stays with the same doctor.
 - **Clinical keywords lean broad:** some harmless messages ("my report card", "pain" in a non-medical sense) go to a person.
-- **The clinic golden set has not been run against the live models** (paid; e-commerce has, see Paid evals). The prompts were written for this and checked with the
-  free structural checks and the scripted demo only.
-- **No real Slack, HubSpot or Google account was used:** everything was checked with fakes and stand-ins that follow the documented
-  APIs. The first real client setup should walk through `docs/new-client.md` end to end in shadow mode.
+- **Slack has been checked live** on the test client (customer-sp-02-test, 2026-12-06): App Home, the inbox thread, Take over and
+  Resolve, `/support`, and alerts linking to the thread (v1.1.1). **HubSpot and Google Calendar** have only been checked with
+  stand-ins that follow the documented APIs. The first real client setup should walk through `docs/new-client.md` end to end in shadow mode.
+- **Shopify Dev Dashboard apps** (client ID and secret instead of an `shpat_` token) are not supported on main yet. The work is on
+  branch `wip/shopify-client-credentials`, unreleased and not yet checked against a real store. Until it is released, use a store
+  that can issue an Admin API access token.
 
 ## Decisions I made
 
