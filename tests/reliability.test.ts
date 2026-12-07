@@ -97,6 +97,25 @@ describe("dispatch", () => {
     expect(sent[0]).toMatchObject({ subject: "Delivery", replyToRfcId: "abc@mail.example.com", customerHandle: "c@example.com" });
   });
 
+  it("a missing email setting fails that reply cleanly (staff can be told) instead of crashing the job", async () => {
+    const saved = { from: process.env.EMAIL_FROM_ADDRESS, domain: process.env.EMAIL_INBOUND_DOMAIN };
+    delete process.env.EMAIL_FROM_ADDRESS;
+    delete process.env.EMAIL_INBOUND_DOMAIN;
+    try {
+      const c = await conversation("email");
+      await insertInboundMessage(db, { conversationId: c, channel: "email", body: "Hi", providerMessageId: "mid-10" });
+      const id = await outbound(c, "pending", { channel: "email" });
+      const sent: OutboundMessage[] = [];
+      const outcomes = await dispatchPendingOutbound(db, c, { email: recordingSender("email", sent) });
+      expect(outcomes).toMatchObject([{ messageId: id, result: "failed" }]);
+      expect(sent).toHaveLength(0);
+      expect((await deliveryOf(id)).delivery_status).toBe("failed");
+    } finally {
+      if (saved.from !== undefined) process.env.EMAIL_FROM_ADDRESS = saved.from;
+      if (saved.domain !== undefined) process.env.EMAIL_INBOUND_DOMAIN = saved.domain;
+    }
+  });
+
   it("registers an email sender when email sending is configured", () => {
     process.env.RESEND_API_KEY = "re_test";
     process.env.EMAIL_FROM_ADDRESS = "support@shop.example";

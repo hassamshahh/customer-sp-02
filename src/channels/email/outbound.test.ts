@@ -92,6 +92,12 @@ describe("buildPostmarkPayload", () => {
     expect(payload.Headers).toContainEqual({ Name: "Auto-Submitted", Value: "auto-replied" });
   });
 
+  it("a staff member's reply goes out as ordinary mail, not marked automatic", () => {
+    const { payload } = buildPostmarkPayload(message({ author: "human" }), sender, domain);
+    expect(payload.Headers.map((h) => h.Name)).not.toContain("Auto-Submitted");
+    expect(payload.Headers).toContainEqual({ Name: "In-Reply-To", Value: "<customer-msg-1@mail.example.com>" });
+  });
+
   it("threads onto the customer's message", () => {
     const { payload } = buildPostmarkPayload(message(), sender, domain);
     expect(payload.Headers).toContainEqual({ Name: "In-Reply-To", Value: "<customer-msg-1@mail.example.com>" });

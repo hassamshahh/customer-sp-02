@@ -68,6 +68,9 @@ describe("setup checks", () => {
     // Carts and order lookup are Shopify only.
     expect(errors({ ...base, ...whatsapp, ...woo }, config({ modules: ["carts"] })).join(" ")).toContain("need Shopify");
     expect(errors(base, config({ modules: ["orders"] })).join(" ")).toContain("SHOPIFY_ACCESS_TOKEN");
+    // A Dev Dashboard app's client ID and secret count as a connected Shopify store.
+    const app = { SHOPIFY_SHOP_DOMAIN: "s.myshopify.com", SHOPIFY_CLIENT_ID: "c", SHOPIFY_CLIENT_SECRET: "s" };
+    expect(errors({ ...base, ...whatsapp, ...app }, config({ modules: ["orders", "carts", "cod"] }))).toEqual([]);
   });
 
   it("needs inbound and outbound email settings for the email channel and the weekly report", () => {

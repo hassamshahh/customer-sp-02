@@ -30,7 +30,7 @@ export function liveSenders(db: pg.Pool): Senders {
 
 export type DispatchOutcome = { messageId: string; result: "delivered" | "failed" | "deferred"; detail?: string };
 
-type PendingRow = { id: string; channel: Channel; body: string; buttons: { id: string; title: string }[] | null };
+type PendingRow = { id: string; channel: Channel; body: string; buttons: { id: string; title: string }[] | null; author: string };
 
 async function claim(db: pg.Pool, id: string): Promise<boolean> {
   const { rowCount } = await db.query(
@@ -73,7 +73,7 @@ export async function dispatchPendingOutbound(
   const conversation = await getConversation(db, conversationId);
   if (!conversation) return [];
   const { rows: pending } = await db.query<PendingRow>(
-    "select id, channel, body, buttons from messages where conversation_id = $1 and direction = 'outbound'" +
+    "select id, channel, body, buttons, author from messages where conversation_id = $1 and direction = 'outbound'" +
       " and delivery_status = 'pending' order by created_at",
     [conversationId],
   );
@@ -88,21 +88,24 @@ export async function dispatchPendingOutbound(
     // Another worker has it.
     if (!(await claim(db, row.id))) continue;
 
-    const thread = row.channel === "email" ? await emailThread(db, conversationId) : { subject: null, rfcMessageId: null };
-    const message: OutboundMessage = {
-      messageId: row.id,
-      conversationId,
-      channel: row.channel,
-      body: row.body,
-      customerHandle: conversation.customer_handle ?? "",
-      customerName: "",
-      subject: thread.subject,
-      replyToRfcId: thread.rfcMessageId,
-      senderName: row.channel === "email" ? emailSender().name : null,
-      connectionAddress: row.channel === "email" ? `${emailInbound().localPart}@${emailInbound().domain}` : null,
-      buttons: row.buttons,
-    };
     try {
+      // Built inside the try: a missing email setting fails this reply cleanly (staff are alerted)
+      // instead of crashing the job and leaving the row claimed until the sweep.
+      const thread = row.channel === "email" ? await emailThread(db, conversationId) : { subject: null, rfcMessageId: null };
+      const message: OutboundMessage = {
+        messageId: row.id,
+        conversationId,
+        channel: row.channel,
+        body: row.body,
+        customerHandle: conversation.customer_handle ?? "",
+        customerName: "",
+        subject: thread.subject,
+        replyToRfcId: thread.rfcMessageId,
+        senderName: row.channel === "email" ? emailSender().name : null,
+        connectionAddress: row.channel === "email" ? `${emailInbound().localPart}@${emailInbound().domain}` : null,
+        buttons: row.buttons,
+        author: row.author === "human" ? "human" : "ai",
+      };
       const sent = await sender.send(message);
       await settle(db, row.id, "delivered", null, sent.providerMessageId || undefined);
       outcomes.push({ messageId: row.id, result: "delivered" });

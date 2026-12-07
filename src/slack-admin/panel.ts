@@ -3,6 +3,7 @@ import type { SlackApi } from "../core/types.ts";
 import { clientConfig } from "../../client/config.ts";
 import type { ClientConfig, ModuleName } from "../config/client.ts";
 import { env } from "../config/env.ts";
+import { shopifyEnvConfigured } from "../integrations/shopify/auth.ts";
 import { isSystemTemplate } from "../config/notifications.ts";
 import { getBusinessHours, getCartSettings, getCodSettings, getEnabledModules, getMenuSettings, getMode } from "../db/settings.ts";
 import { consentCounts } from "../db/contacts.ts";
@@ -73,7 +74,7 @@ export async function homeStatus(db: pg.Pool): Promise<StatusLine[]> {
   const whatsapp = Boolean(e.WHATSAPP_PHONE_NUMBER_ID && e.WHATSAPP_ACCESS_TOKEN);
   const emailOn = clientConfig.modules.includes("email");
   const email = Boolean(e.POSTMARK_INBOUND_WEBHOOK_TOKEN && (e.RESEND_API_KEY || e.POSTMARK_SERVER_TOKEN));
-  const store = Boolean((e.SHOPIFY_SHOP_DOMAIN && e.SHOPIFY_ACCESS_TOKEN) || e.WOOCOMMERCE_SITE_URL);
+  const store = shopifyEnvConfigured(e) || Boolean(e.WOOCOMMERCE_SITE_URL);
   const storeError = lastError("sync-orders") ?? lastError("sync-carts");
   const tri = (v: boolean | null): StatusLine["state"] => (v === null ? "unknown" : v ? "ok" : "failing");
   return [

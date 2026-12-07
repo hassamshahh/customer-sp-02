@@ -7,7 +7,7 @@ import { recordTemplateMessage, renderTemplate } from "../db/repo.ts";
 import { PermanentSendError } from "../channels/types.ts";
 import { sendWhatsAppTemplate, type TemplateSend } from "../channels/whatsapp/template-send.ts";
 import { templateReady } from "../channels/whatsapp/template-status.ts";
-import { normaliseShopDomain } from "../integrations/shopify/client.ts";
+import { shopifyCredentials } from "../integrations/shopify/auth.ts";
 import { fetchRecentShopifyOrders } from "../integrations/shopify/orders.ts";
 import { fetchRecentWooOrders, wooCredentials } from "../integrations/woocommerce/client.ts";
 import {
@@ -52,10 +52,9 @@ export type CodSyncResult = {
 export async function fetchFromStores(since: Date): Promise<{ found: FoundOrder[]; errors: string[] }> {
   const found: FoundOrder[] = [];
   const errors: string[] = [];
-  const domain = normaliseShopDomain(env().SHOPIFY_SHOP_DOMAIN ?? "");
-  const token = env().SHOPIFY_ACCESS_TOKEN;
-  if (domain && token) {
-    const r = await fetchRecentShopifyOrders({ shopDomain: domain, accessToken: token }, since);
+  const shopify = shopifyCredentials(env());
+  if (shopify) {
+    const r = await fetchRecentShopifyOrders(shopify, since);
     if (r.ok) found.push(...r.orders.map((order) => ({ source: "shopify" as const, order })));
     else errors.push(`Shopify: ${r.error}`);
   }
@@ -69,7 +68,7 @@ export async function fetchFromStores(since: Date): Promise<{ found: FoundOrder[
   } catch (error) {
     errors.push(`WooCommerce: ${(error as Error).message}`);
   }
-  if (!(domain && token) && !env().WOOCOMMERCE_SITE_URL) errors.push("No store is connected (set Shopify or WooCommerce in the environment).");
+  if (!shopify && !env().WOOCOMMERCE_SITE_URL) errors.push("No store is connected (set Shopify or WooCommerce in the environment).");
   return { found, errors };
 }
 
