@@ -15,6 +15,7 @@ import { applyMigrations } from "../src/db/migrate.ts";
 import { envChecks, placeholderProblems, templatesNeeded, usesWhatsApp, webhookAddresses, type Check } from "../src/setup/checks.ts";
 import { checkCalendars, checkHubSpot, checkLiveSite, checkSlackApp, checkTriggerEnv, checkWhatsAppAccount } from "../src/setup/preflight.ts";
 import { normaliseShopDomain } from "../src/integrations/shopify/client.ts";
+import { shopifyCredentials } from "../src/integrations/shopify/auth.ts";
 import { fetchRecentShopifyOrders } from "../src/integrations/shopify/orders.ts";
 import { fetchRecentWooOrders, wooCredentials } from "../src/integrations/woocommerce/client.ts";
 import { createTemplate, isDuplicateTemplateError, listTemplateStatuses, subscribeAppToWaba } from "../src/channels/whatsapp/templates.ts";
@@ -61,8 +62,9 @@ async function main() {
   const since = new Date(Date.now() - 3_600_000);
   const domain = normaliseShopDomain(e.SHOPIFY_SHOP_DOMAIN ?? "");
   if (e.SHOPIFY_SHOP_DOMAIN && !domain) fail("SHOPIFY_SHOP_DOMAIN is not a *.myshopify.com domain.");
-  if (domain && e.SHOPIFY_ACCESS_TOKEN) {
-    const r = await fetchRecentShopifyOrders({ shopDomain: domain, accessToken: e.SHOPIFY_ACCESS_TOKEN }, since, fetch, 1);
+  const shopify = shopifyCredentials(e);
+  if (shopify) {
+    const r = await fetchRecentShopifyOrders(shopify, since, fetch, 1);
     if (r.ok) ok(`Shopify ${domain} answers (read_orders works)`);
     else fail(`Shopify: ${r.error}`);
   }

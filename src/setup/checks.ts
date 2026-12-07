@@ -1,5 +1,6 @@
 import type { ClientConfig } from "../config/client.ts";
 import type { Env } from "../config/env.ts";
+import { shopifyEnvConfigured } from "../integrations/shopify/auth.ts";
 import {
   APPOINTMENT_REMINDER_24H_TEMPLATE,
   APPOINTMENT_REMINDER_2H_TEMPLATE,
@@ -57,16 +58,16 @@ export function envChecks(e: Env, c: ClientConfig): Check[] {
     }
   }
 
-  const shopify = Boolean(e.SHOPIFY_SHOP_DOMAIN && e.SHOPIFY_ACCESS_TOKEN);
+  const shopify = shopifyEnvConfigured(e);
   const woo = Boolean(e.WOOCOMMERCE_SITE_URL && e.WOOCOMMERCE_CONSUMER_KEY && e.WOOCOMMERCE_CONSUMER_SECRET);
   if (c.modules.includes("orders") && !shopify) {
-    out.push({ level: "error", message: "The orders module looks orders up in Shopify: set SHOPIFY_SHOP_DOMAIN and SHOPIFY_ACCESS_TOKEN." });
+    out.push({ level: "error", message: "The orders module looks orders up in Shopify: set SHOPIFY_SHOP_DOMAIN with SHOPIFY_ACCESS_TOKEN (or SHOPIFY_CLIENT_ID and SHOPIFY_CLIENT_SECRET)." });
   }
   if (c.modules.includes("cod") && !shopify && !woo) {
     out.push({ level: "error", message: "COD confirmation reads orders from Shopify or WooCommerce: connect one of them." });
   }
   if (c.modules.includes("carts") && !shopify) {
-    out.push({ level: "error", message: "Abandoned-cart reminders need Shopify: set SHOPIFY_SHOP_DOMAIN and SHOPIFY_ACCESS_TOKEN." });
+    out.push({ level: "error", message: "Abandoned-cart reminders need Shopify: set SHOPIFY_SHOP_DOMAIN with SHOPIFY_ACCESS_TOKEN (or SHOPIFY_CLIENT_ID and SHOPIFY_CLIENT_SECRET)." });
   }
 
   if (c.modules.includes("crm_sync")) need(["HUBSPOT_ACCESS_TOKEN"], "CRM sync (module crm_sync) needs the HubSpot private app token");

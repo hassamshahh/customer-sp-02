@@ -1,4 +1,4 @@
-import { adminGraphqlUrl, describeHttpFailure, SHOPIFY_API_VERSION, type ShopifyCredentials } from "./client.ts";
+import { adminGraphqlUrl, describeHttpFailure, SHOPIFY_API_VERSION, shopifyAccessToken, type ShopifyCredentials } from "./client.ts";
 
 // Abandoned checkouts, read-only. Shopify keeps a checkout as "abandoned" until it is completed;
 // completedAt tells us it became an order.
@@ -75,9 +75,10 @@ export async function fetchAbandonedCheckouts(
   for (let page = 0; page < maxPages; page++) {
     let response: Response;
     try {
+      const token = await shopifyAccessToken(c);
       response = await fetchImpl(adminGraphqlUrl(c.shopDomain, c.apiVersion ?? SHOPIFY_API_VERSION), {
         method: "POST",
-        headers: { "Content-Type": "application/json", "X-Shopify-Access-Token": c.accessToken },
+        headers: { "Content-Type": "application/json", "X-Shopify-Access-Token": token },
         body: JSON.stringify({ query: ABANDONED, variables: { query: `created_at:>='${since.toISOString()}'`, after } }),
         signal: AbortSignal.timeout(15_000),
       });

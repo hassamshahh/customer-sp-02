@@ -18,6 +18,9 @@ const EnvSchema = z.object({
   // Shopify (read-only order lookup)
   SHOPIFY_SHOP_DOMAIN: nonEmpty.optional(),
   SHOPIFY_ACCESS_TOKEN: nonEmpty.optional(),
+  // Or a Dev Dashboard app's client ID and secret (24-hour tokens, renewed automatically).
+  SHOPIFY_CLIENT_ID: nonEmpty.optional(),
+  SHOPIFY_CLIENT_SECRET: nonEmpty.optional(),
 
   // WooCommerce (read-only REST key, used for COD confirmation)
   WOOCOMMERCE_SITE_URL: nonEmpty.optional(),

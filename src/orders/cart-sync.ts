@@ -7,7 +7,7 @@ import { recordTemplateMessage } from "../db/repo.ts";
 import { PermanentSendError } from "../channels/types.ts";
 import { sendWhatsAppTemplate, type TemplateSend } from "../channels/whatsapp/template-send.ts";
 import { templateReady } from "../channels/whatsapp/template-status.ts";
-import { normaliseShopDomain } from "../integrations/shopify/client.ts";
+import { shopifyCredentials } from "../integrations/shopify/auth.ts";
 import { fetchAbandonedCheckouts, type CheckoutInput } from "../integrations/shopify/checkouts.ts";
 import { cartStep, cartValues } from "./carts.ts";
 import { accountLevel } from "./cod-sync.ts";
@@ -26,10 +26,9 @@ export type CartSyncDeps = {
 export type CartSyncResult = { skipped?: string; reminded: number; skipped_carts: number; recovered: number; problem: string | null };
 
 function liveFetch(since: Date) {
-  const domain = normaliseShopDomain(env().SHOPIFY_SHOP_DOMAIN ?? "");
-  const token = env().SHOPIFY_ACCESS_TOKEN;
-  if (!domain || !token) return Promise.resolve({ ok: false as const, error: "Connect Shopify (SHOPIFY_SHOP_DOMAIN, SHOPIFY_ACCESS_TOKEN) to use cart reminders." });
-  return fetchAbandonedCheckouts({ shopDomain: domain, accessToken: token }, since);
+  const credentials = shopifyCredentials(env());
+  if (!credentials) return Promise.resolve({ ok: false as const, error: "Connect Shopify (SHOPIFY_SHOP_DOMAIN with SHOPIFY_ACCESS_TOKEN, or SHOPIFY_CLIENT_ID and SHOPIFY_CLIENT_SECRET) to use cart reminders." });
+  return fetchAbandonedCheckouts(credentials, since);
 }
 
 export async function syncCarts(db: pg.Pool, deps: CartSyncDeps = {}): Promise<CartSyncResult> {

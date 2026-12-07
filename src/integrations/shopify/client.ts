@@ -59,7 +59,12 @@ type GraphqlResponse = {
   errors?: { message?: string }[] | null;
 };
 
-export type ShopifyCredentials = { shopDomain: string; accessToken: string; apiVersion?: string };
+// accessToken: a permanent token, or a source that fetches (and renews) a short-lived one.
+export type ShopifyCredentials = { shopDomain: string; accessToken: string | (() => Promise<string>); apiVersion?: string };
+
+export async function shopifyAccessToken(c: ShopifyCredentials): Promise<string> {
+  return typeof c.accessToken === "string" ? c.accessToken : c.accessToken();
+}
 
 export class ShopifyOrderLookup implements OrderLookup {
   constructor(
@@ -73,11 +78,12 @@ export class ShopifyOrderLookup implements OrderLookup {
 
     let response: Response;
     try {
+      const token = await shopifyAccessToken(this.credentials);
       response = await this.fetchImpl(adminGraphqlUrl(this.credentials.shopDomain, this.credentials.apiVersion), {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          "X-Shopify-Access-Token": this.credentials.accessToken,
+          "X-Shopify-Access-Token": token,
         },
         body: JSON.stringify({ query: FIND_ORDER, variables: { query: orderSearchQuery(normalised) } }),
         signal: AbortSignal.timeout(TIMEOUT_MS),

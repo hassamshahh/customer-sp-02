@@ -1,5 +1,5 @@
 import type { StoreOrderInput } from "../../orders/cod.ts";
-import { adminGraphqlUrl, describeHttpFailure, SHOPIFY_API_VERSION, type ShopifyCredentials } from "./client.ts";
+import { adminGraphqlUrl, describeHttpFailure, SHOPIFY_API_VERSION, shopifyAccessToken, type ShopifyCredentials } from "./client.ts";
 
 // Recent orders, for COD confirmation. Read-only, with the same read_orders scope as the lookup.
 
@@ -70,9 +70,10 @@ export async function fetchRecentShopifyOrders(
   for (let page = 0; page < maxPages; page++) {
     let response: Response;
     try {
+      const token = await shopifyAccessToken(c);
       response = await fetchImpl(adminGraphqlUrl(c.shopDomain, c.apiVersion ?? SHOPIFY_API_VERSION), {
         method: "POST",
-        headers: { "Content-Type": "application/json", "X-Shopify-Access-Token": c.accessToken },
+        headers: { "Content-Type": "application/json", "X-Shopify-Access-Token": token },
         body: JSON.stringify({ query: RECENT_ORDERS, variables: { query: `created_at:>='${since.toISOString()}'`, after } }),
         signal: AbortSignal.timeout(15_000),
       });
