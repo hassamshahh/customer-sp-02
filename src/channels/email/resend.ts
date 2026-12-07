@@ -14,9 +14,10 @@ export function buildResendPayload(message: OutboundMessage, sender: { address: 
   const rfcMessageId = outboundMessageId(message.messageId, domain);
   const headers: Record<string, string> = {
     "Message-ID": `<${rfcMessageId}>`,
-    // Marks our replies as generated, so another support system won't auto-answer them in a loop.
-    "Auto-Submitted": "auto-replied",
   };
+  // Marks the assistant's replies as generated, so another support system won't auto-answer them in
+  // a loop. A staff member's reply is written by a person and goes out as ordinary mail.
+  if (message.author !== "human") headers["Auto-Submitted"] = "auto-replied";
   if (message.replyToRfcId) {
     headers["In-Reply-To"] = `<${message.replyToRfcId}>`;
     headers.References = `<${message.replyToRfcId}>`;

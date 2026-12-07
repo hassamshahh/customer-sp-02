@@ -311,6 +311,86 @@ describe("Slack inbox: staff replies in the thread", () => {
   });
 });
 
+describe("Slack inbox: email customers", () => {
+  const saved = { from: process.env.EMAIL_FROM_ADDRESS, domain: process.env.EMAIL_INBOUND_DOMAIN };
+  let mails: import("../src/channels/types.ts").OutboundMessage[];
+  const emailSenders = {
+    email: {
+      channel: "email" as const,
+      async send(m: import("../src/channels/types.ts").OutboundMessage) {
+        mails.push(m);
+        return { providerMessageId: `resend-${mails.length}` };
+      },
+    },
+  };
+  beforeEach(() => {
+    mails = [];
+    process.env.EMAIL_FROM_ADDRESS = "support@shop.example";
+    process.env.EMAIL_INBOUND_DOMAIN = "inbound.shop.example";
+  });
+  afterAll(() => {
+    if (saved.from === undefined) delete process.env.EMAIL_FROM_ADDRESS;
+    else process.env.EMAIL_FROM_ADDRESS = saved.from;
+    if (saved.domain === undefined) delete process.env.EMAIL_INBOUND_DOMAIN;
+    else process.env.EMAIL_INBOUND_DOMAIN = saved.domain;
+  });
+
+  async function emailHandoff() {
+    const conversationId = await ensureConversation(db, { channel: "email", customerName: "Ayesha", customerHandle: "ayesha@gmail.com" });
+    const { messageId } = await insertInboundMessage(db, {
+      conversationId,
+      channel: "email",
+      body: "I want a refund for order 1001",
+      providerMessageId: "pm-1",
+      subject: "Refund please",
+      rfcMessageId: "CAB123@mail.gmail.com",
+    });
+    await handleInboundMessage(db, messageId, { pipeline: refund, senders: emailSenders, notify: null, inbox });
+    const parent = slack.posts.find((p) => p.channel === INBOX && !p.threadTs)!;
+    const { rows } = await db.query("select id from decisions where message_id = $1", [messageId]);
+    return { conversationId, parent, decisionId: rows[0].id as string };
+  }
+
+  it("an email handoff opens a thread like WhatsApp, marked as Email, with the customer's email in it", async () => {
+    const { parent } = await emailHandoff();
+    expect(JSON.stringify(parent.blocks)).toContain("Email · Ayesha");
+    expect(JSON.stringify(slack.thread(INBOX, parent.ts)[0]!.blocks)).toContain("I want a refund for order 1001");
+  });
+
+  it("a staff reply in the thread is emailed to the customer, in the same email thread, as ordinary mail", async () => {
+    const { parent } = await emailHandoff();
+    const r = await handleSlackEvent(
+      db,
+      await slackEvent("thread_message", { type: "message", channel: INBOX, user: "U1", text: "Hi Ayesha, I have started your refund request.", ts: "1700001000.000001", thread_ts: parent.ts }),
+      { inbox, senders: emailSenders, notify: null },
+    );
+    expect(r.status).toBe("delivered");
+    const mail = mails.at(-1)!;
+    expect(mail).toMatchObject({
+      customerHandle: "ayesha@gmail.com",
+      body: "Hi Ayesha, I have started your refund request.",
+      subject: "Refund please",
+      replyToRfcId: "CAB123@mail.gmail.com",
+      connectionAddress: "support@inbound.shop.example",
+      author: "human",
+    });
+  });
+
+  it("Send suggestion works for an email customer too", async () => {
+    const { conversationId, parent, decisionId } = await emailHandoff();
+    const { openSuggestionModal, BlockActionsPayload } = await import("../src/slack-inbox/actions.ts");
+    await openSuggestionModal(db, slack, BlockActionsPayload.parse(button(ACTION.sendSuggestion, conversationId, decisionId, parent.ts)));
+    const view = slack.views[0]!.view as { private_metadata: string };
+    const r = await handleSlackEvent(
+      db,
+      await slackEvent("view_submission", { type: "view_submission", user: { id: "U1" }, view: { callback_id: VIEW.sendSuggestion, private_metadata: view.private_metadata } }),
+      { inbox, senders: emailSenders, notify: null },
+    );
+    expect(r.status).toBe("delivered");
+    expect(mails.at(-1)).toMatchObject({ customerHandle: "ayesha@gmail.com", body: "We will refund your order today.", replyToRfcId: "CAB123@mail.gmail.com", author: "human" });
+  });
+});
+
 describe("Slack webhooks", () => {
   const SECRET = "signing-secret";
   const config: WebhookConfig = { whatsappAppSecret: "a", whatsappVerifyToken: "v", postmarkWebhookToken: "p", ourEmailAddresses: [], handoff: "alert" };

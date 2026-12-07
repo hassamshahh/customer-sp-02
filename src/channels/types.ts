@@ -16,6 +16,9 @@ export type OutboundMessage = {
   // reply should return to (the client's inbound address). Null for WhatsApp.
   senderName: string | null;
   connectionAddress: string | null;
+  // Who wrote it. A staff member's reply is a person writing, so email does not mark it as
+  // automatic (Auto-Submitted); the assistant's replies are marked, so other systems never auto-answer them.
+  author?: "ai" | "human";
   // Reply buttons (WhatsApp interactive). Email ignores them: its text lists the options by number.
   buttons?: { id: string; title: string }[] | null;
 };

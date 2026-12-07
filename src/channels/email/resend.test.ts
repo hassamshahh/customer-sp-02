@@ -47,6 +47,12 @@ describe("buildResendPayload", () => {
     });
   });
 
+  it("a staff member's reply goes out as ordinary mail, not marked automatic", () => {
+    const { payload } = buildResendPayload(message({ author: "human" }), { address: "a@b.c", name: "B" }, "x.y");
+    expect(payload.headers).not.toHaveProperty("Auto-Submitted");
+    expect(payload.headers["In-Reply-To"]).toBeDefined();
+  });
+
   it("leaves out threading headers when there is nothing to reply to", () => {
     const { payload } = buildResendPayload(message({ replyToRfcId: null }), { address: "a@b.c", name: "B" }, "x.y");
     expect(payload.headers).not.toHaveProperty("In-Reply-To");

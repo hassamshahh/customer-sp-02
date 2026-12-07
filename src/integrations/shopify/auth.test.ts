@@ -59,6 +59,21 @@ describe("Shopify client credentials grant", () => {
     expect(t.calls).toHaveLength(0);
   });
 
+  it("a token Shopify stops accepting (401) is replaced once, and the call goes through", async () => {
+    const seen: string[] = [];
+    let issued = 0;
+    const f = (async (url: string, init: RequestInit) => {
+      if (url.endsWith("/admin/oauth/access_token")) return new Response(JSON.stringify({ access_token: `tok-${++issued}`, expires_in: 86399 }), { status: 200 });
+      const token = (init.headers as Record<string, string>)["X-Shopify-Access-Token"]!;
+      seen.push(token);
+      if (token === "tok-1") return new Response("{}", { status: 401 });
+      return new Response(JSON.stringify({ data: { orders: { nodes: [] } } }), { status: 200 });
+    }) as unknown as typeof fetch;
+    const lookup = new ShopifyOrderLookup({ shopDomain: SHOP, accessToken: clientCredentialsSource(APP, f) }, f);
+    expect((await lookup.lookup({ reference: "#1001", senderHandle: null })).outcome).toBe("not_found");
+    expect(seen).toEqual(["tok-1", "tok-2"]);
+  });
+
   it("a token that cannot be fetched makes the order lookup unavailable (a person answers), not an error", async () => {
     const t = tokenEndpoint([{ status: 401, body: { error: "invalid_client" } }]);
     const lookup = new ShopifyOrderLookup({ shopDomain: SHOP, accessToken: clientCredentialsSource(APP, t.fetch) }, t.fetch);

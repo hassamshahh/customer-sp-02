@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { env, type Env } from "../../config/env.ts";
-import { isShopDomain, normaliseShopDomain, type ShopifyCredentials } from "./client.ts";
+import { isShopDomain, normaliseShopDomain, type ShopifyCredentials, type ShopifyTokenSource } from "./client.ts";
 
 // How this client's Shopify store is reached. Two ways, both read-only (read_orders):
 //   - SHOPIFY_ACCESS_TOKEN: a permanent Admin API token (shpat_) from a legacy custom app.
@@ -67,11 +67,11 @@ export function clientCredentialsSource(
   input: { shopDomain: string; clientId: string; clientSecret: string },
   fetchImpl: typeof fetch = fetch,
   now: () => number = Date.now,
-): () => Promise<string> {
+): ShopifyTokenSource {
   const key = `${input.shopDomain}|${input.clientId}`;
-  return async () => {
+  return async (opts) => {
     const hit = cache.get(key);
-    if (hit && hit.expiresAt - RENEW_BEFORE_MS > now()) return hit.token;
+    if (!opts?.renew && hit && hit.expiresAt - RENEW_BEFORE_MS > now()) return hit.token;
     const fresh = await fetchClientCredentialsToken(input, fetchImpl);
     cache.set(key, fresh);
     return fresh.token;

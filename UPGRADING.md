@@ -42,6 +42,12 @@ that change into the engine instead, and take the engine's version of the file.
 
 ## Release notes for upgraders
 
+### v1.2.0
+
+- No migrations. New optional env vars `SHOPIFY_CLIENT_ID`, `SHOPIFY_CLIENT_SECRET` (only for a Shopify
+  Dev Dashboard app; an existing `SHOPIFY_ACCESS_TOKEN` keeps working and wins if both are set).
+  Merge the tag, bump `.engine-version`, redeploy Vercel and Trigger.dev.
+
 ### v1.1.1
 
 - No migrations, env vars, config fields or Slack scopes. Merge the tag, bump `.engine-version`,

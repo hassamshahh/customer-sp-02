@@ -48,10 +48,11 @@ export function buildPostmarkPayload(message: OutboundMessage, sender: { address
   const headers: { Name: string; Value: string }[] = [
     // Set explicitly so threading does not depend on a provider-generated id we cannot read back.
     { Name: "Message-ID", Value: `<${rfcMessageId}>` },
-    // Marks our replies as generated, so another support system will not auto-answer them and
-    // start a loop. Our own inbound parser rejects messages carrying this header.
-    { Name: "Auto-Submitted", Value: "auto-replied" },
   ];
+  // Marks the assistant's replies as generated, so another support system will not auto-answer them
+  // and start a loop (our own inbound parser rejects messages carrying it). A staff member's reply
+  // is written by a person and goes out as ordinary mail.
+  if (message.author !== "human") headers.push({ Name: "Auto-Submitted", Value: "auto-replied" });
   if (message.replyToRfcId) {
     headers.push({ Name: "In-Reply-To", Value: `<${message.replyToRfcId}>` });
     headers.push({ Name: "References", Value: `<${message.replyToRfcId}>` });

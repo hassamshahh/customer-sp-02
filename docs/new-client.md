@@ -134,10 +134,39 @@ Create each on the client's own account (or one you transfer to them at handover
   the client's domain verified (Resend → Domains → add the DNS records it shows), then an API key.
   Set `RESEND_API_KEY` and `EMAIL_FROM_ADDRESS` (e.g. `support@theirshop.com`, on that domain).
   Every staff member with an `email` in `client/config.ts` then gets each handoff by email.
-- **Email** (if the `email` module is used): Postmark inbound on a domain or subdomain the client
-  owns, and Resend (or Postmark) for sending, with that domain verified.
-- **Store**: for Shopify, a custom app with **read_orders** only (no write scopes). For
-  WooCommerce (COD only), a REST key with **Read** permission.
+- **Email support** (module `email`): customers write to an address on the client's domain and get
+  answers by email, with the same rules as WhatsApp; handoffs land in the Slack inbox like any other,
+  and a staff reply in the thread is emailed back in the customer's email thread.
+  1. **Receiving (Postmark):** create a Postmark server → its **Inbound** stream. Pick an inbound
+     subdomain the client owns, e.g. `help.theirshop.com`: add the MX record Postmark shows
+     (`inbound.postmarkapp.com`) and set it as the server's inbound domain. Set the inbound webhook
+     after deploy (see "Webhooks" below). Env: `EMAIL_INBOUND_DOMAIN=help.theirshop.com`,
+     `EMAIL_INBOUND_LOCAL_PART=support` (so the address is `support@help.theirshop.com`), and
+     `POSTMARK_INBOUND_WEBHOOK_TOKEN` = a long random string (it is part of the webhook URL).
+  2. **The public address:** if the client already advertises `support@theirshop.com`, have their
+     mail provider forward it to `support@help.theirshop.com` (or publish that address directly).
+     Replies always ask the customer to answer to the inbound address, so the thread comes back here.
+  3. **Sending:** Resend with the client's domain verified (`RESEND_API_KEY`), or Postmark
+     (`POSTMARK_SERVER_TOKEN`). `EMAIL_FROM_ADDRESS` on that domain (e.g. `support@theirshop.com`),
+     optional `EMAIL_FROM_NAME` (defaults to the business name).
+  4. Test: send an email from a personal mailbox. In shadow mode the draft appears for staff; check a
+     staff reply from the Slack thread arrives in the same email conversation.
+
+  Automatic mail (out-of-office, bounces, newsletters, mail from our own addresses) is ignored, so two
+  systems never answer each other in a loop.
+- **Store (Shopify)**: read-only access, scope **read_orders** only (no write scopes). Either way works:
+  - **Dev Dashboard app** (what new stores get): at dev.shopify.com, in the organization that owns the
+    store, create an app, give its version the **read_orders** scope, release it and install it on the
+    store. Set `SHOPIFY_SHOP_DOMAIN` (`theirshop.myshopify.com`), `SHOPIFY_CLIENT_ID` and
+    `SHOPIFY_CLIENT_SECRET`. The assistant swaps them for a token that lasts 24 hours and renews it
+    itself. Shopify only allows this when the app and the store are in the same organization; setup
+    says so plainly if not.
+  - **Admin API access token** (older custom apps made in the store admin): set `SHOPIFY_SHOP_DOMAIN`
+    and `SHOPIFY_ACCESS_TOKEN` (`shpat_…`).
+
+  `npm run setup` reads one recent order to prove the connection.
+- **Store (WooCommerce, COD only)**: a REST key with **Read** permission (`WOOCOMMERCE_SITE_URL`,
+  `WOOCOMMERCE_CONSUMER_KEY`, `WOOCOMMERCE_CONSUMER_SECRET`).
 - **HubSpot** (module `crm_sync`): in the client's HubSpot, Settings → Integrations → **Private apps**
   → create one with scopes `crm.objects.contacts.read` and `crm.objects.contacts.write`; copy its
   token into `HUBSPOT_ACCESS_TOKEN`. For tags, create a contact property of type *multiple

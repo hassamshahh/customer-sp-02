@@ -59,11 +59,26 @@ type GraphqlResponse = {
   errors?: { message?: string }[] | null;
 };
 
+// A short-lived token's source. renew: drop the cached token and fetch a new one.
+export type ShopifyTokenSource = (opts?: { renew?: boolean }) => Promise<string>;
 // accessToken: a permanent token, or a source that fetches (and renews) a short-lived one.
-export type ShopifyCredentials = { shopDomain: string; accessToken: string | (() => Promise<string>); apiVersion?: string };
+export type ShopifyCredentials = { shopDomain: string; accessToken: string | ShopifyTokenSource; apiVersion?: string };
 
-export async function shopifyAccessToken(c: ShopifyCredentials): Promise<string> {
-  return typeof c.accessToken === "string" ? c.accessToken : c.accessToken();
+// One Admin GraphQL call. With a short-lived token, a 401 (revoked or rotated) gets one retry with a
+// freshly fetched token. Throws only when Shopify (or its token endpoint) cannot be reached or
+// refuses the app; callers turn that into "unavailable", never a guess.
+export async function shopifyGraphql(c: ShopifyCredentials, body: unknown, fetchImpl: typeof fetch = fetch, timeoutMs = TIMEOUT_MS): Promise<Response> {
+  const send = (token: string) =>
+    fetchImpl(adminGraphqlUrl(c.shopDomain, c.apiVersion), {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Shopify-Access-Token": token },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  if (typeof c.accessToken === "string") return send(c.accessToken);
+  const response = await send(await c.accessToken());
+  if (response.status !== 401) return response;
+  return send(await c.accessToken({ renew: true }));
 }
 
 export class ShopifyOrderLookup implements OrderLookup {
@@ -78,16 +93,7 @@ export class ShopifyOrderLookup implements OrderLookup {
 
     let response: Response;
     try {
-      const token = await shopifyAccessToken(this.credentials);
-      response = await this.fetchImpl(adminGraphqlUrl(this.credentials.shopDomain, this.credentials.apiVersion), {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-Shopify-Access-Token": token,
-        },
-        body: JSON.stringify({ query: FIND_ORDER, variables: { query: orderSearchQuery(normalised) } }),
-        signal: AbortSignal.timeout(TIMEOUT_MS),
-      });
+      response = await shopifyGraphql(this.credentials, { query: FIND_ORDER, variables: { query: orderSearchQuery(normalised) } }, this.fetchImpl);
     } catch (error) {
       return { outcome: "unavailable", detail: `Shopify request failed: ${(error as Error).message}` };
     }

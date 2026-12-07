@@ -93,9 +93,11 @@ Tokens: 72,464 input (61,390 cached), 7,288 output, so about $0.10.
 - **Slack has been checked live** on the test client (customer-sp-02-test, 2026-12-06): App Home, the inbox thread, Take over and
   Resolve, `/support`, and alerts linking to the thread (v1.1.1). **HubSpot and Google Calendar** have only been checked with
   stand-ins that follow the documented APIs. The first real client setup should walk through `docs/new-client.md` end to end in shadow mode.
-- **Shopify Dev Dashboard apps** (client ID and secret instead of an `shpat_` token) are not supported on main yet. The work is on
-  branch `wip/shopify-client-credentials`, unreleased and not yet checked against a real store. Until it is released, use a store
-  that can issue an Admin API access token.
+- **Shopify Dev Dashboard apps** (client ID and secret, v1.2.0) are checked against a stand-in store that follows Shopify's documented
+  client credentials grant, not yet against a real store. The first client on such an app: run `npm run setup`, which reads one
+  real order and says plainly if the app is refused or in another organization.
+- **Email** is checked with stand-ins for Postmark (inbound) and Resend (outbound); outbound sending through a real Resend account
+  was tried on 2026-12-07. Inbound has not been tried with a real Postmark server.
 
 ## Decisions I made
 

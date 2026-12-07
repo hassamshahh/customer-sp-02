@@ -3,6 +3,19 @@
 Engine releases. Client repos record the release they run in `.engine-version` and upgrade by
 merging the next tag (see `UPGRADING.md`).
 
+## v1.2.0
+
+- **Shopify Dev Dashboard apps:** `SHOPIFY_CLIENT_ID` + `SHOPIFY_CLIENT_SECRET` as an alternative to
+  `SHOPIFY_ACCESS_TOKEN`. The client credentials grant swaps them for a 24-hour token, renewed before
+  it expires and replaced once if Shopify refuses it (401). Order lookup, COD sync, cart sync, setup and
+  the Slack Home tab all use it. Read-only as before (`read_orders`).
+- **Email with the Slack inbox:** a staff reply (or Send suggestion) to an email customer is emailed in
+  the customer's email thread, and goes out as ordinary mail: only the assistant's replies carry
+  `Auto-Submitted`. Tests and a demo step cover the whole path.
+- **Dispatch:** a missing email setting now fails that one reply (so staff are told) instead of
+  crashing the job and leaving the reply claimed until the sweep.
+- Docs: `docs/new-client.md` has step-by-step Shopify (both app kinds) and email setup.
+
 ## v1.1.1
 
 - Staff alerts (WhatsApp template and email) for a handoff now link straight to the conversation's

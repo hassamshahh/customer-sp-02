@@ -70,7 +70,9 @@ Object.assign(process.env, {
   EMAIL_FROM_ADDRESS: SUPPORT_ADDRESS,
   RESEND_API_KEY: "re_demo",
   SHOPIFY_SHOP_DOMAIN: "demo-shop.myshopify.com",
-  SHOPIFY_ACCESS_TOKEN: "shpat_demo",
+  // A Dev Dashboard app: the stand-in store swaps these for 24-hour tokens.
+  SHOPIFY_CLIENT_ID: "demo-client-id",
+  SHOPIFY_CLIENT_SECRET: "shpss_demo",
   OPERATOR_ALERT_EMAIL: "operator@demo-ops.example",
   SLACK_BOT_TOKEN: "xoxb-demo",
   SLACK_SIGNING_SECRET: SLACK_SECRET,
@@ -115,6 +117,9 @@ const TEMPLATES_ON_ACCOUNT = ["maton_team_alert", "maton_cod_confirm", "cart_rem
 type SlackCall = { method: string; body: Record<string, unknown>; ts?: string };
 const slackCalls: SlackCall[] = [];
 let slackSeq = 1_800_000_000;
+// Tokens the stand-in Shopify store has issued (client credentials grant), and calls made with them.
+const shopifyTokens = new Set<string>();
+let shopifyCalls = 0;
 
 // HubSpot stand-in: contacts and notes kept in memory.
 type HubObject = { id: string; properties: Record<string, string> };
@@ -200,7 +205,20 @@ globalThis.fetch = (async (input: RequestInfo | URL, init: RequestInit = {}) => 
     sent.push({ kind: "email", to, summary: `"${body.subject}" — ${String(body.text ?? "").replace(/\s+/g, " ").slice(0, 160)}`, raw: body });
     return json({ id: `resend-${sent.length}` });
   }
+  if (url === "https://demo-shop.myshopify.com/admin/oauth/access_token") {
+    // The client credentials grant: only the right app gets a token.
+    if (body.grant_type !== "client_credentials" || body.client_id !== "demo-client-id" || body.client_secret !== "shpss_demo") {
+      return json({ error: "invalid_client" }, 401);
+    }
+    const token = `shpat_issued_${shopifyTokens.size + 1}`;
+    shopifyTokens.add(token);
+    return json({ access_token: token, scope: "read_orders", expires_in: 86399 });
+  }
   if (url.startsWith("https://demo-shop.myshopify.com/admin/api/")) {
+    // The store answers only to a token it issued.
+    const presented = String((init.headers as Record<string, string> | undefined)?.["X-Shopify-Access-Token"] ?? "");
+    if (!shopifyTokens.has(presented)) return json({ errors: "[API] Invalid API key or access token" }, 401);
+    shopifyCalls += 1;
     const query = String(body.query);
     if (query.includes("FindOrder")) {
       const ref = /(\d{4})/.exec(String(body.variables.query))?.[1] ?? "";
@@ -462,6 +480,7 @@ try {
   console.log(`   result: ${describe(r[0])}`);
   out = showSent(mark);
   check("verified customer gets live Shopify tracking", out.some((m) => m.to === AYESHA && m.summary.includes("TCS-55821")));
+  check("the store was read with a 24-hour token got from the app's client ID and secret", shopifyTokens.size >= 1 && shopifyCalls >= 1);
 
   step("The same question from a different email");
   mark = sent.length;
@@ -748,6 +767,27 @@ try {
   await drainSlack();
   const resolved = (await db.query<{ status: string; paused_until: Date | null }>("select status, paused_until from conversations where id = $1", [convo.id])).rows[0];
   check("resolved, and the assistant answers this customer again", resolved?.status === "resolved" && resolved.paused_until === null);
+
+  step("An email customer asks for a refund: the same inbox, marked Email");
+  await email("bilal@gmail.com", "Bilal", "Refund for my kurta", "I want a refund for my kurta please");
+  await drain();
+  const mailParent = slackCalls.filter((c) => c.method === "chat.postMessage" && c.body.channel === INBOX && !c.body.thread_ts).at(-1);
+  check("the email handoff opens its own thread, marked Email", JSON.stringify(mailParent?.body.blocks ?? []).includes("Email · Bilal"));
+
+  step("Ali replies in that thread; it is emailed back in the customer's email thread");
+  mark = sent.length;
+  await signedSlack(
+    "/webhooks/slack/events",
+    JSON.stringify({ type: "event_callback", event_id: "EvDemoMail1", event: { type: "message", channel: INBOX, user: "UALI", text: "Hi Bilal, I have passed your refund to our accounts team.", ts: "1800001999.000001", thread_ts: mailParent?.ts } }),
+    "application/json",
+  );
+  console.log(`   slack task: ${(await drainSlack()).join(", ")}`);
+  out = showSent(mark);
+  const staffMail = out.find((m) => m.kind === "email" && m.to === "bilal@gmail.com" && m.summary.includes("accounts team"));
+  const mailHeaders = (staffMail?.raw.headers ?? {}) as Record<string, string>;
+  check("the staff reply is emailed to the customer", Boolean(staffMail));
+  check("it threads under the customer's email (Re: subject, In-Reply-To)", String(staffMail?.raw.subject) === "Re: Refund for my kurta" && String(mailHeaders["In-Reply-To"] ?? "").includes("@mail.gmail.com"));
+  check("it goes out as a person's mail, not marked automatic", !("Auto-Submitted" in mailHeaders));
 
   // ===========================================================================================
   section("12. CRM sync (stand-in HubSpot): after the reply, in its own task");
