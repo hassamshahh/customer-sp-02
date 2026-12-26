@@ -11,6 +11,11 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The boundary check diffs against the engine tag in .engine-version, so it needs the
+          # history and the tags (a client repo pushes its engine tag to origin; see UPGRADING.md).
+          fetch-depth: 0
+          fetch-tags: true
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -20,4 +25,7 @@ jobs:
       - run: npm test
       - run: npm run evals:check
       # Passes in the engine; in a client repo it fails if anything outside client/ was edited.
+      # CI has no `upstream` remote, so the engine is recognised by name; every other repo is checked.
       - run: npm run check:boundary
+        env:
+          ENGINE_REPOSITORY: hassamshahh/customer-sp-02

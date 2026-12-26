@@ -73,6 +73,55 @@ describe("checkBoundary", () => {
     expect(checkBoundary(client, {})).toMatchObject({ kind: "error" });
   });
 
+  describe("in GitHub Actions (only `origin`, no `upstream`)", () => {
+    const ci = (repository: string, extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv => ({
+      GITHUB_ACTIONS: "true",
+      GITHUB_REPOSITORY: repository,
+      ENGINE_REPOSITORY: "owner/engine",
+      ...extra,
+    });
+    // CI's view of a client repo: its own history and tags from origin, and no upstream remote.
+    const ciClient = (name: string) => {
+      const { client } = engineAndClient(name);
+      git(client, "remote", "remove", "upstream");
+      return client;
+    };
+
+    it("recognises the engine by its repository name", () => {
+      const { engine } = engineAndClient("ci-engine");
+      expect(checkBoundary(engine, ci("Owner/Engine")).kind).toBe("engine");
+    });
+
+    it("checks a client repo even though it has no upstream remote", () => {
+      const client = ciClient("ci-dirty");
+      write(client, "src/core/pipeline.ts", "export const x = 2;\n");
+      git(client, "commit", "-qam", "engine edit in a client repo");
+      expect(checkBoundary(client, ci("client-org/shop-support"))).toMatchObject({ kind: "violations", files: ["src/core/pipeline.ts"] });
+    });
+
+    it("passes a clean client repo", () => {
+      const client = ciClient("ci-clean");
+      write(client, "client/config.ts", "export const name = 'Zari Threads';\n");
+      git(client, "commit", "-qam", "client config");
+      expect(checkBoundary(client, ci("client-org/shop-support"))).toMatchObject({ kind: "ok", tag: "v1.0.0" });
+    });
+
+    it("fails, saying how to fix it, when the engine tag was never pushed to the client repo", () => {
+      const client = ciClient("ci-notag");
+      git(client, "tag", "-d", "v1.0.0");
+      const r = checkBoundary(client, ci("client-org/shop-support"));
+      expect(r.kind).toBe("error");
+      expect(r.message).toContain("git push origin v1.0.0");
+    });
+
+    it("checks rather than waves through when ENGINE_REPOSITORY is not set", () => {
+      const { engine } = engineAndClient("ci-unset");
+      write(engine, "src/core/pipeline.ts", "export const x = 3;\n");
+      git(engine, "commit", "-qam", "unreleased engine work");
+      expect(checkBoundary(engine, ci("owner/engine", { ENGINE_REPOSITORY: "" })).kind).toBe("violations");
+    });
+  });
+
   it("treats ENGINE_REPO=1 as the engine even with an upstream remote", () => {
     const { client } = engineAndClient("forced");
     expect(checkBoundary(client, { ENGINE_REPO: "1" }).kind).toBe("engine");

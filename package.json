@@ -24,7 +24,7 @@
   "dependencies": {
     "@anthropic-ai/sdk": "^0.127.0",
     "@mozilla/readability": "^0.6.0",
-    "@trigger.dev/sdk": "^4.9.1",
+    "@trigger.dev/sdk": "^4.9.10",
     "hono": "^4.6.14",
     "linkedom": "^0.18.13",
     "pg": "^8.23.0",
@@ -35,9 +35,14 @@
     "@types/node": "^24.13.6",
     "@types/pg": "^8.23.1",
     "embedded-postgres": "^17.10.0-beta.17",
-    "trigger.dev": "^4.9.1",
+    "trigger.dev": "^4.9.10",
     "tsx": "^4.23.15",
     "typescript": "^5",
     "vitest": "^5.0.1"
+  },
+  "overrides": {
+    "htmlparser2": {
+      "domutils": "^4.1.2"
+    }
   }
 }

@@ -158,6 +158,8 @@ export function createApp(deps: WebhookDeps): Hono {
       // Kept so the reply threads under the customer's email (In-Reply-To, "Re:" subject).
       subject: email.subject,
       rfcMessageId: email.rfcMessageId,
+      // Anyone can write any From address: one its own domain does not vouch for is unverified.
+      senderUnverified: !email.senderAuthenticated,
     });
     if (!duplicate) await enqueue(messageId);
     return c.json({ ok: true, enqueued: duplicate ? 0 : 1 });

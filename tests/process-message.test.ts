@@ -110,6 +110,33 @@ describe("processInboundMessage", () => {
   });
 });
 
+describe("email senders their own domain does not vouch for (invariant 4)", () => {
+  it("are looked up as nobody: no order facts, whatever address they wrote", async () => {
+    await addApprovedArticle(db, "Delivery", "Orders are delivered within 3 to 5 working days.");
+    const conversationId = await ensureConversation(db, { channel: "email", customerName: "Ayesha", customerHandle: "ayesha@example.com" });
+    const seen: (string | null)[] = [];
+    const orders = {
+      async lookup(input: { reference: string; senderHandle: string | null }) {
+        seen.push(input.senderHandle);
+        return { outcome: "unverified" as const };
+      },
+    };
+    const run = async (senderUnverified: boolean) => {
+      const { messageId } = await insertInboundMessage(db, { conversationId, channel: "email", body: "Where is order #1041?", senderUnverified });
+      return processInboundMessage(db, messageId, {
+        classifier: fakeClassifier(classification({ intent: "order_status", orderReference: "#1041" })),
+        answerer: fakeAnswerer({ canAnswer: false, reply: "", citations: [], confidence: "low" }),
+        orders,
+      });
+    };
+
+    const forged = await run(true);
+    expect(forged.status === "processed" && forged.outcome.decision).toBe("escalate");
+    await run(false);
+    expect(seen).toEqual([null, "ayesha@example.com"]);
+  });
+});
+
 describe("unreadable messages", () => {
   it("hand a photo straight to a person, with no model call (no AI on what we can't read)", async () => {
     await db.query("insert into settings (key, value) values ('mode', '\"autopilot\"')");

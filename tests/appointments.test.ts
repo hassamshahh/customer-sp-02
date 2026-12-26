@@ -184,6 +184,22 @@ describe("reminder taps and changes", () => {
     expect(staff.some((s) => s.includes("cancelled"))).toBe(true);
   });
 
+  it("a forged email (sender not authenticated) cannot see, move or cancel the patient's appointment", async () => {
+    calendar.add({ doctorId: "dr-sana", start: "2026-12-08T04:00:00.000Z", end: "2026-12-08T04:20:00.000Z", patientHandle: "ayesha@example.com", patientName: "Ayesha" });
+    const c = await conversation("email", "ayesha@example.com");
+    const forged = async (body: string) =>
+      (await insertInboundMessage(db, { conversationId: c, channel: "email", body, senderUnverified: true })).messageId;
+
+    const ask = await processInboundMessage(db, await forged("Please cancel my appointment"), deps({ intent: "appointment_change" }), NOW);
+    expect(ask.status === "processed" && ask.outcome.decision).toBe("escalate");
+    expect((await db.query("select count(*)::int as n from messages where buttons is not null")).rows[0].n).toBe(0);
+
+    // A blind "3" (Cancel is the last option of a change offer) changes nothing either.
+    await processInboundMessage(db, await forged("3"), deps({ intent: "appointment_change" }), NOW);
+    expect(calendar.events.size).toBe(1);
+    expect((await db.query("select count(*)::int as n from appointment_actions")).rows[0].n).toBe(0);
+  });
+
   it("nobody can act on someone else's appointment (invariant 4)", async () => {
     const a = appt();
     const c = await conversation("whatsapp", "923339999999");

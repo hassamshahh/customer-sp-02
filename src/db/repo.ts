@@ -68,6 +68,8 @@ export async function insertInboundMessage(
     humanReason?: "unreadable_message" | null;
     subject?: string | null;
     rfcMessageId?: string | null;
+    // Email whose sender could not be authenticated (invariant 4; see senderAuthenticated).
+    senderUnverified?: boolean;
   },
 ): Promise<{ messageId: string; duplicate: boolean }> {
   if (input.providerMessageId) {
@@ -78,7 +80,7 @@ export async function insertInboundMessage(
   }
   const { rows } = await db.query<{ id: string }>(
     "insert into messages (conversation_id, channel, direction, author, body, provider_message_id, button_payload," +
-      " human_reason, subject, rfc_message_id) values ($1, $2, 'inbound', 'customer', $3, $4, $5, $6, $7, $8)" +
+      " human_reason, subject, rfc_message_id, sender_unverified) values ($1, $2, 'inbound', 'customer', $3, $4, $5, $6, $7, $8, $9)" +
       " on conflict (provider_message_id) where provider_message_id is not null do nothing returning id",
     [
       input.conversationId,
@@ -89,6 +91,7 @@ export async function insertInboundMessage(
       input.humanReason ?? null,
       input.subject ?? null,
       input.rfcMessageId ?? null,
+      input.senderUnverified ?? false,
     ],
   );
   if (rows[0]) {
@@ -110,11 +113,13 @@ export type MessageRow = {
   channel: Channel;
   button_payload: string | null;
   human_reason: "unreadable_message" | null;
+  // True for an email whose sender could not be authenticated: they get general answers only.
+  sender_unverified: boolean;
 };
 
 export async function getMessage(db: Queryable, id: string): Promise<MessageRow | null> {
   const { rows } = await db.query<MessageRow>(
-    "select id, conversation_id, direction, created_at, channel, button_payload, human_reason from messages where id = $1",
+    "select id, conversation_id, direction, created_at, channel, button_payload, human_reason, sender_unverified from messages where id = $1",
     [id],
   );
   return rows[0] ?? null;

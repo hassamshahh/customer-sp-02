@@ -368,12 +368,15 @@ const modeIs = async () => (await db.query<{ value: unknown }>("select value fro
 
 // Channels.
 let emailSeq = 0;
-async function email(from: string, name: string, subject: string, text: string, opts: { token?: string; repeat?: boolean } = {}) {
+// Like Postmark, the stand-in adds Received-SPF: pass for the sender's own domain; `forged` is a
+// message whose From address its domain did not send (SPF fail).
+async function email(from: string, name: string, subject: string, text: string, opts: { token?: string; repeat?: boolean; forged?: boolean } = {}) {
   if (!opts.repeat) emailSeq += 1;
+  const spf = `${opts.forged ? "fail" : "pass"} (sender SPF ${opts.forged ? "not authorized" : "authorized"}) identity=mailfrom; envelope-from=${from}`;
   const payload = {
     MessageID: `pm-${emailSeq}`, From: from, FromFull: { Email: from, Name: name },
     To: SUPPORT_ADDRESS, ToFull: [{ Email: SUPPORT_ADDRESS, Name: "" }], Subject: subject, TextBody: text,
-    Headers: [{ Name: "Message-ID", Value: `<gmail-${emailSeq}@mail.gmail.com>` }],
+    Headers: [{ Name: "Message-ID", Value: `<gmail-${emailSeq}@mail.gmail.com>` }, { Name: "Received-SPF", Value: spf }],
   };
   return app.request(`/webhooks/email/${opts.token ?? PM_TOKEN}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) });
 }
@@ -489,6 +492,14 @@ try {
   console.log(`   result: ${describe(r[0])}`);
   out = showSent(mark);
   check("no order details; handed to staff", reasonOf(r[0]) === "identity_unverified" && !out.some((m) => m.summary.includes("TCS-55821")));
+
+  step("The same question in a forged email that claims to be from her address");
+  mark = sent.length;
+  await email(AYESHA, "Ayesha", "My order", "where is my order #1001 going?", { forged: true });
+  r = await drain();
+  console.log(`   result: ${describe(r[0])}`);
+  out = showSent(mark);
+  check("her domain did not send it: no order details; handed to staff", reasonOf(r[0]) === "identity_unverified" && !out.some((m) => m.summary.includes("TCS-55821")));
 
   step('"I want a refund for order #1001"');
   mark = sent.length;

@@ -50,7 +50,8 @@ always data (`client/config.ts` or the `settings` table), never a code edit.
 2. **Money is never autonomous.** Refunds, cancellations, discounts, compensation always escalate.
 3. **Live data, not ticket text.** Order facts come from the store at reply time, never from what
    the customer claims.
-4. **Unverified identity blocks account details.** Sender not matched to the order's customer →
+4. **Unverified identity blocks account details.** Sender not matched to the order's customer (or an
+   email whose From domain does not authenticate it: no aligned SPF or DKIM) →
    general policy answers only.
 5. **One client per deployment.** Each client has its own database; nothing is shared between
    clients. (Replaces the old workspace/RLS isolation.)

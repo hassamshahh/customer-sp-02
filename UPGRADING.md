@@ -9,14 +9,16 @@ clean `git merge` of the new tag.
 ```bash
 # 1. Get the new release
 git fetch upstream --tags
-git checkout -b upgrade/v1.1.0 main
+git checkout -b upgrade/v1.2.1 main
 
 # 2. Merge the tag (must merge cleanly; a conflict outside client/ means the rule was broken)
-git merge --no-ff v1.1.0 -m "Upgrade engine to v1.1.0"
+git merge --no-ff v1.2.1 -m "Upgrade engine to v1.2.1"
 
 # 3. Record the version
-echo v1.1.0 > .engine-version
-git commit -am "Engine v1.1.0"
+echo v1.2.1 > .engine-version
+git commit -am "Engine v1.2.1"
+# CI checks the boundary against this tag, so the client repo needs it too
+git push origin v1.2.1
 
 # 4. Read the release notes below: add new env vars (in .env, Vercel AND Trigger.dev), review settings
 npm ci
@@ -30,7 +32,7 @@ npm run db:migrate
 npm run setup
 
 # 7. Open a PR, check the Vercel preview deployment answers /health, then merge
-git push -u origin upgrade/v1.1.0
+git push -u origin upgrade/v1.2.1
 gh pr create --fill
 # after merge: deploy the jobs
 npx trigger.dev@<version in package.json> deploy
@@ -41,6 +43,17 @@ engine's version. A conflict anywhere else means someone edited engine code in t
 that change into the engine instead, and take the engine's version of the file.
 
 ## Release notes for upgraders
+
+### v1.2.1
+
+- **Migration 0010** (`messages.sender_unverified`): run `npm run db:migrate` before deploying. No new env
+  vars, config fields or templates.
+- **Push the engine tag to the client repo** (`git push origin v1.2.1`, and from now on every tag you
+  merge). CI now really checks the boundary, and fails with "Tag … is not in this repo" without it.
+- **Email clients:** a customer whose mail provider does not authenticate their domain (no SPF or DKIM
+  for the From domain) now gets general answers only; their order or appointment questions go to
+  staff. Gmail, Outlook and most business mail are authenticated.
+- Merge the tag, bump `.engine-version`, migrate, redeploy Vercel and Trigger.dev.
 
 ### v1.2.0
 

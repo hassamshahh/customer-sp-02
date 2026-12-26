@@ -100,6 +100,10 @@ export async function processInboundMessage(
   ]);
   const opening = afterHours(hours, now);
   const latest = lastCustomerText(history);
+  // Who the sender is, for anything about their own orders or appointments (invariant 4). An email
+  // whose From address its own domain does not vouch for (no aligned SPF or DKIM) could be anyone,
+  // so it has no handle: general answers only, and any account or appointment question goes to a person.
+  const senderHandle = message.sender_unverified ? null : (conversation?.customer_handle ?? null);
 
   const record = async (outcome: Outcome): Promise<ProcessResult> => {
     const recorded = await recordOutcome(db, messageId, outcome);
@@ -163,7 +167,7 @@ export async function processInboundMessage(
           notifyStaff: deps.notifyStaff ?? ((text) => postToSlack(text)),
           conversationId: message.conversation_id,
           channel: message.channel,
-          senderHandle: conversation.customer_handle,
+          senderHandle,
           patientName: rows[0]?.customer_name ?? null,
           mode,
           transcript: history,
@@ -180,7 +184,7 @@ export async function processInboundMessage(
   if (modules.includes("cod") && message.channel === "whatsapp" && message.button_payload) {
     const tap = await codTapOutcome(db, {
       buttonPayload: message.button_payload,
-      senderHandle: conversation?.customer_handle ?? null,
+      senderHandle,
       mode,
       transcript: history,
       now,
@@ -237,7 +241,7 @@ export async function processInboundMessage(
       mode,
       transcript: history,
       articles,
-      senderHandle: conversation?.customer_handle ?? null,
+      senderHandle,
       afterHours: opening,
       now,
     },
