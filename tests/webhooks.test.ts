@@ -155,6 +155,21 @@ describe("webhook app", () => {
     const { rows } = await db.query("select subject, rfc_message_id from messages where provider_message_id = 'mid-2'");
     expect(rows[0]).toEqual({ subject: "Delivery to Lahore", rfc_message_id: "abc123@mail.example.com" });
   });
+
+  it("marks an email unverified unless the From domain's own SPF or DKIM vouches for it (invariant 4)", async () => {
+    const a = app();
+    const post = (id: string, headers: { Name: string; Value: string }[]) =>
+      a.request("/webhooks/email/pm-token", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ MessageID: id, From: "customer@example.com", To: "support@shop.example", TextBody: "Where is my order?", Headers: headers }),
+      });
+    await post("mid-spf", [{ Name: "Received-SPF", Value: "pass (sender SPF authorized) identity=mailfrom; envelope-from=customer@example.com" }]);
+    await post("mid-none", []);
+    await post("mid-other", [{ Name: "Received-SPF", Value: "pass (sender SPF authorized) identity=mailfrom; envelope-from=x@attacker.example" }]);
+    const { rows } = await db.query("select provider_message_id as id, sender_unverified from messages order by provider_message_id");
+    expect(Object.fromEntries(rows.map((r) => [r.id, r.sender_unverified]))).toEqual({ "mid-none": true, "mid-other": true, "mid-spf": false });
+  });
 });
 
 describe("WhatsApp delivery status", () => {

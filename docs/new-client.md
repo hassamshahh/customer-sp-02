@@ -13,13 +13,14 @@ and all of their accounts and data. Nothing is shared between clients.
 2. Sam creates an empty **private** repo there, e.g. `theirshop-support`, and fills it from a release:
 
    ```bash
-   git clone --branch v1.1.0 git@github.com:<engine-owner>/customer-sp-02.git theirshop-support
+   git clone --branch v1.2.1 git@github.com:<engine-owner>/customer-sp-02.git theirshop-support
    cd theirshop-support
    git checkout -b main
    git remote rename origin upstream                      # the engine, for upgrades
    git remote add origin git@github.com:<client-org>/theirshop-support.git
-   cat .engine-version                                     # must say the tag you cloned, e.g. v1.1.0
+   cat .engine-version                                     # must say the tag you cloned, e.g. v1.2.1
    git push -u origin main
+   git push origin v1.2.1                                  # CI checks the boundary against this tag
    ```
 
 3. From now on, only `client/`, `.env*`, `.engine-version` and `README.md` change in this repo.

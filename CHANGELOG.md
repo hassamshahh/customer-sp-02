@@ -3,6 +3,24 @@
 Engine releases. Client repos record the release they run in `.engine-version` and upgrade by
 merging the next tag (see `UPGRADING.md`).
 
+## v1.2.1
+
+- **Email senders are authenticated (invariant 4).** Anyone can write any From address, so an inbound
+  email now counts as its sender only when the From domain vouches for it: an aligned SPF pass
+  (Postmark's `Received-SPF`) or a DKIM signature by the From domain (`DKIM_VALID_AU` in
+  `X-Spam-Tests`). Otherwise the sender is unverified (`messages.sender_unverified`, migration 0010):
+  general answers only, no order facts, no appointment changes; those questions go to a person.
+  Closes a forged-email path to cancelling a clinic patient's appointment by replying "3".
+- **Tests never read the client's `client/config.ts`.** They run with a fixed fixture
+  (`tests/fixtures/client-config.ts`), so a client repo with a real business name no longer fails
+  `npm test` (and CI).
+- **`check:boundary` works in client CI.** GitHub Actions has no `upstream` remote, so a client repo was
+  taken for the engine and never checked. CI now recognises the engine by name (`ENGINE_REPOSITORY`),
+  checks every other repo against the engine tag, and fails if the tag was never pushed to the client
+  repo. Client repos must push their engine tag to `origin` (see `UPGRADING.md`).
+- **Dependencies:** `npm audit` is clean (was 5 high): `hono`, `ws`, `css-what` patched; `domutils` 4.1.2
+  forced under `linkedom`'s `htmlparser2` (policy import parses untrusted pages); Trigger.dev 4.9.10.
+
 ## v1.2.0
 
 - **Shopify Dev Dashboard apps:** `SHOPIFY_CLIENT_ID` + `SHOPIFY_CLIENT_SECRET` as an alternative to
